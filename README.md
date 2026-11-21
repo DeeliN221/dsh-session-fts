@@ -1,5 +1,7 @@
 # dsh-session-fts
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/xuhuaiqu/dsh-session-fts)
+
 DeepSeek Harness（DSH）的本地会话全文搜索插件：中文按字面子串命中，支持时间范围筛选，同时提供搜索页面和智能体工具。
 
 Local full-text search over earlier DeepSeek Harness sessions, with reliable Chinese matching, time-range filters, a sidebar search page, and an agent tool. [English summary](#english).
