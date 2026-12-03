@@ -4,7 +4,15 @@
 
 DeepSeek Harness（DSH）的本地会话全文搜索插件：中文按字面子串命中，支持时间范围筛选，同时提供搜索页面和智能体工具。
 
-Local full-text search over earlier DeepSeek Harness sessions, with reliable Chinese matching, time-range filters, a sidebar search page, and an agent tool. [English summary](#english).
+0.3.12 兼容修复：HTTP 检索路由复用 core 0.2.3 Connection 的来源与身份准入，并保留旧接口。无效身份、非 owner、未知结果或异常安全拒绝；不更改检索、索引或 schema。
+
+仓库：[DeeliN221/dsh-session-fts](https://github.com/DeeliN221/dsh-session-fts) · 安装：`dsh plugin --profile web add ./dsh-session-fts-0.3.12.tgz`（Release 产物）。
+
+DeepSeek Harness（DSH）的本地分层会话搜索插件：标题、中文全文和多语言语义搜索，共用时间范围与工作区筛选。
+
+本仓库基于 [xuhuaiqu/dsh-session-fts](https://github.com/xuhuaiqu/dsh-session-fts) 的 MIT 版本维护扩展，保留上游署名与许可证。安装本 fork 的版本化发布物，见 [分层搜索说明](docs/LAYERED-SEARCH.md)；上游安装命令只安装原版全文功能。
+
+Local full-text search over earlier DeepSeek Harness sessions, with reliable Chinese matching, time-range filters, a unified workspace search dialog, and an agent tool. [English summary](#english).
 
 ![dsh-session-fts 使用效果](docs/screenshot.png)
 
@@ -24,11 +32,12 @@ DSH 内置的会话搜索后端用的是 SQLite FTS5 的 `unicode61` 分词器�
 
 ## 功能
 
-- **纯本地。** 索引是一个 SQLite 文件，默认在 `~/.dsh/session-fts.sqlite`。没有远程数据库，也没有任何网络请求。索引只从会话日志派生，删掉文件后插件会自动重建，插件不会写会话日志。
+- **本地检索。** 全文索引默认在 `~/.dsh/session-fts.sqlite`，语义向量在相邻的 `.semantic.sqlite` 文件。模型首次使用时下载到本地缓存，推理及检索在本机执行，不上传会话原文。索引只从会话日志派生，插件不会写会话日志。
+- **分层搜索。** 标题只查询会话元数据；全文使用中文逐字 FTS5 索引；语义使用 multilingual-e5-small 量化模型和 sqlite-vec。语义尚未就绪或失败时，标题与全文仍可使用。
 - **中文可用。** 入库前给每个中日韩字符两边加空格，让它成为单独的词元；查询编译成连续字符的短语，所以命中结果和字面子串一致。英文按单词匹配，结尾是字母或数字时也匹配前缀（`sqlite` 能找到 `sqlite3`）。
 - **时间范围。** 今天、近 7 / 30 / 90 天、全部、自定义起止日期，默认近 30 天。
 - **筛选和排序。** 工作区、发言方（我 / 助手 / 工具输出）、是否包含子代理会话；可按相关度（bm25）或时间排序。
-- **搜索页面。** 左侧栏“会话搜索”入口。结果按会话分组，每组最多 3 条带高亮和时间的片段，点击打开会话。
+- **统一搜索入口。** 点击工作区原有放大镜或使用 `session.search` 快捷键打开紧凑弹窗，不另占左栏标签。筛选默认收起并展示当前条件，手机与桌面共用界面；结果按会话分组，点击片段定位原始消息。
 - **智能体工具 `session_fts_search`。** 默认只搜当前工作区，不包含当前会话；`scope: "all"` 搜全部工作区。
 - **增量更新。** 启动后对比每个会话的持久化 revision，只读取有变化的会话；会话是只追加的，所以只补新事件。运行中的会话新增消息后约 1.5 秒进入索引。
 
@@ -44,7 +53,7 @@ DSH 内置的会话搜索后端用的是 SQLite FTS5 的 `unicode61` 分词器�
 
 ## 安装
 
-需要 DeepSeek Harness 0.2.2 或更新版本（运行时自带 `node:sqlite`，不需要安装任何依赖）。
+需要 DeepSeek Harness 0.2.2 或更新版本，并配套带 `uiWorkspace.registerSearchHandler` 的 workspace 客户端（本 fork `0.2.2-rc.1-zzl.1`）。缺少该接口时原生搜索仍可用，插件不会另建入口。运行时需支持 `node:sqlite`；语义依赖见分层搜索说明。
 
 从 npm 安装（Desktop 用户把 `web` 换成 `desktop`）：
 
@@ -57,7 +66,7 @@ dsh plugin --profile web add dsh-session-fts
 从 GitHub 源码安装：
 
 ```bash
-dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts
+dsh plugin --profile web add github:DeeliN221/dsh-session-fts
 ```
 
 或者从本地目录安装：
@@ -65,7 +74,7 @@ dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts
 1. 克隆本仓库到本地。
 2. 在 DSH 中打开 **插件 → 添加插件**，选择本地目录安装并启用。
 
-安装后打开左侧栏的 **会话搜索**。首次建索引在启动约 3 秒后开始，几十个会话通常不到 1 秒。
+安装后点击工作区原有 **搜索会话** 放大镜。首次建索引在启动约 3 秒后开始，几十个会话通常不到 1 秒。
 
 可选：内置的 `session-query-sqlite` 索引和本插件互相独立。如果之前在 profile 里打开过内置索引，可以在 `cordis.patch.yml` 里把它改回关闭，避免保存两份索引：
 
@@ -149,15 +158,19 @@ dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts
 
 ## 限制
 
-- 点击结果只打开会话，不定位到命中的那条消息。
-- SQLite 查询是同步执行的，会短暂占用 Host 的主线程；建索引时每处理一个会话都会让出事件循环。
-- 每个索引文件只能被一个 DSH 进程使用。
+- 点击会话标题打开会话，点击命中片段按精确事件 seq 定位；冷历史最多补载 40 页、120 秒，超时、目标已删或当前不是聊天视图时显示明确提示。
+- SQLite 同步调用在专属 worker 执行，Host 不执行查询或索引写入；取消进行中的同步语句会丢弃结果，语句本身结束前仍占用 worker 队列槽。
+- 同机多个 DSH 进程可以共享本地磁盘上的同一完整语料索引；必须使用一致的 sourceId 与提取配置。语义刷新通过跨进程租约协调，模型身份冲突明确拒绝。跨设备通过服务接口同步，不能把 SQLite 放到 SMB/NFS 上共享。
 
 <a id="english"></a>
 ## English
 
-A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. No dependencies, no network access. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
+A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:DeeliN221/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. No dependencies, no network access. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 
 [MIT](LICENSE)
+
+## Unified entry maintenance note — 2026-11-22
+
+Version `0.3.6-zzl.1` uses a shell overlay and a disposable Workspace search provider. There is no `main` page or `sidebar.panellist` registration. The overlay is registered only after `uiWorkspace` is available; it accepts requests only while its React seat is mounted. Closing cancels search requests and status polling, retains explicit filters for reopening, and leaves result navigation independent. Global scope defaults to all workspaces and never captures a stale selected Session. Escape, modal focus containment and focus return use native `dialog`; no document-level key handler or custom focus trap is installed. Search modes, filters, pagination, archived-session confirmation and message navigation remain unchanged.
