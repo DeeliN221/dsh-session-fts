@@ -157,7 +157,7 @@ dsh plugin --profile web add github:DeeliN221/dsh-session-fts
 
 ## 限制
 
-- 点击会话标题打开会话，点击命中片段按精确事件 seq 定位；冷历史最多补载 40 页、120 秒，超时、目标已删或当前不是聊天视图时显示明确提示。
+- 点击会话标题打开会话，点击命中片段按精确事件 seq 定位；命中在已归档会话时先静默取消归档再打开，定位成功不弹底部提示，只有加载进度和失败原因会显示。冷历史最多补载 40 页、120 秒，超时、目标已删或当前不是聊天视图时显示明确提示。
 - SQLite 同步调用在专属 worker 执行，Host 不执行查询或索引写入；取消进行中的同步语句会丢弃结果，语句本身结束前仍占用 worker 队列槽。
 - 同机多个 DSH 进程可以共享本地磁盘上的同一完整语料索引；必须使用一致的 sourceId 与提取配置。语义刷新通过跨进程租约协调，模型身份冲突明确拒绝。跨设备通过服务接口同步，不能把 SQLite 放到 SMB/NFS 上共享。
 
@@ -173,3 +173,7 @@ A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessio
 ## Unified entry maintenance note — 2026-11-22
 
 Version `0.3.6-zzl.1` uses a shell overlay and a disposable Workspace search provider. There is no `main` page or `sidebar.panellist` registration. The overlay is registered only after `uiWorkspace` is available; it accepts requests only while its React seat is mounted. Closing cancels search requests and status polling, retains explicit filters for reopening, and leaves result navigation independent. Global scope defaults to all workspaces and never captures a stale selected Session. Escape, modal focus containment and focus return use native `dialog`; no document-level key handler or custom focus trap is installed. Search modes, filters, pagination, archived-session confirmation and message navigation remain unchanged.
+
+## Archived hits — 2026-12-11
+
+A search hit in an archived Session is restored silently and then opened directly; the abandoned restore prompt and its bottom notice are gone. A landed hit leaves no bottom notice either: only in-progress loading and failures still surface there.
