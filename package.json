@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-fts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local full-text session search with CJK-aware matching and time-range filters",
   "license": "MIT",
   "author": "xuhuaiqu",
@@ -22,6 +22,12 @@
     "cjk"
   ],
   "type": "module",
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.4.0"
+  },
+  "scripts": {
+    "test": "node test/compat.test.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -55,7 +61,8 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.5": "compatible"
+        "0.2.2-rc.5": "compatible",
+        "0.3.0-rc.2": "compatible"
       }
     }
   }

@@ -44,7 +44,7 @@ search()（index.js）         请求规范化 → 等待索引追平 → 查询
   └─ HTTP 路由 /session-fts/api/*  ←  client.js 搜索页面
 ```
 
-插件声明的必需服务是 `sessions`、`sessionQuery`、`tools`。`sessionPersistence` 通过 `ctx.get` 按需读取。`webServer` 和 `connection` 用 `ctx.inject` 包起来，在没有 Web 的部署里，HTTP 路由不注册，Agent 工具照常可用。
+插件声明的必需服务是 `sessions`、`sessionQuery`、`tools`。`sessionPersistence` 通过 `ctx.get` 按需读取。`webServer` 用 `ctx.inject` 包起来，在没有 Web 的部署里，HTTP 路由不注册，Agent 工具照常可用。`connection` 不再声明为必需：0.3.0-rc.2 起它没有 `requestRejection`，只在旧版本上通过 `ctx.get` 探测。
 
 ## 4. 中文分词（核心决策）
 
@@ -176,7 +176,7 @@ ORDER BY score LIMIT 5001
 
 ### HTTP 路由
 
-注册在 `ctx.webServer` 的前缀路由 `/session-fts/api` 上。每个请求先经过 `ctx.connection.requestRejection(req)`，它和 DSH 自己的 API 使用同样的 Host/Origin 校验和浏览器登录态校验，不通过就返回 401 或 403。请求体上限 64 KB。
+注册在 `ctx.webServer` 的前缀路由 `/session-fts/api` 上，访问控制按运行版本分两种契约。0.2.x 里 `connection.requestRejection(req)` 还在，每个请求先过它（和 DSH 自己的 API 用同样的 Host/Origin 与浏览器登录态校验），不通过就返回 401 或 403。0.3.0-rc.2 删掉了这个成员，改由 Host 在路由上按 `auth` 策略统一裁决，所以路由在那种环境下声明 `auth: 'required'`，handler 只会在已认证的 Peer 上运行。两种情况下 handler 都返回 JSON，Host 的“handler 抛错一律 400 空体”分支不会被触发。请求体上限 64 KB。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|

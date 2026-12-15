@@ -248,20 +248,33 @@ export function apply(ctx, rawConfig) {
     },
   }), 'session-fts: tool')
 
-  ctx.inject(['webServer', 'connection'], (routeCtx) => {
-    const fence = req => routeCtx.connection.requestRejection(req)
+  // Route admission moved between releases: 0.2.x exposes
+  // `connection.requestRejection` and lets the plugin answer a rejected request
+  // itself, while 0.3.x removed that member and enforces admission on the route
+  // through `auth` (default `required`) before the handler runs. Probe the
+  // capability instead of pinning one release, so a single build serves both.
+  ctx.inject(['webServer'], (routeCtx) => {
+    const connection = typeof routeCtx.get === 'function' ? routeCtx.get('connection') : undefined
+    const reject = typeof connection?.requestRejection === 'function'
+      ? req => connection.requestRejection(req)
+      : undefined
     routeCtx.effect(() => routeCtx.webServer.register({
       kind: 'prefix',
       path: ROUTE,
+      // 0.3.x only: ask for a live Peer up front; the plugin-level fence below
+      // covers releases that still hand the decision to us.
+      ...(reject === undefined ? { auth: 'required' } : {}),
       handler: async (req, res) => {
-        const rejection = fence(req)
-        if (rejection !== undefined) {
-          writeJson(res, rejection, { ok: false, error: 'forbidden' })
-          return
-        }
-        const url = new URL(req.url ?? '/', 'http://localhost')
-        const action = url.pathname.slice(url.pathname.indexOf(ROUTE) + ROUTE.length).replace(/^\/+/, '')
         try {
+          if (reject !== undefined) {
+            const rejection = reject(req)
+            if (rejection !== undefined) {
+              writeJson(res, rejection, { ok: false, error: 'forbidden' })
+              return
+            }
+          }
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          const action = url.pathname.slice(url.pathname.indexOf(ROUTE) + ROUTE.length).replace(/^\/+/, '')
           if (action === 'search' && req.method === 'POST') {
             const { result } = await search(await readJson(req))
             writeJson(res, 200, { ok: true, value: result })

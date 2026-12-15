@@ -44,7 +44,7 @@ DSH 内置的会话搜索后端用的是 SQLite FTS5 的 `unicode61` 分词器�
 
 ## 安装
 
-需要 DeepSeek Harness 0.2.2 或更新版本（运行时自带 `node:sqlite`，不需要安装任何依赖）。
+需要 DeepSeek Harness 0.2.2 或更新版本（运行时自带 `node:sqlite`，不需要安装任何依赖）。已在 0.2.2-rc.5 和 0.3.0-rc.2 上验证，见[兼容性](#兼容性)。
 
 从 npm 安装（Desktop 用户把 `web` 换成 `desktop`）：
 
@@ -76,6 +76,12 @@ dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts
     path: ':memory:'
     openAt: never
 ```
+
+## 兼容性
+
+- **0.2.x 与 0.3.x 通用。** 路由的访问控制换过一次位置：0.2.x 把判定交给插件（`connection.requestRejection`），0.3.x 删掉了这个方法，改由 Host 在路由上按 `auth` 策略统一裁决。插件在挂载时探测能力，两种契约都能工作，所以同一份代码可以装在两个大版本上。
+- **声明范围。** `package.json` 的 `engines.dsh` 是 `>=0.2.2-rc.1 <0.4.0`；0.2.x 的插件中心读 `dsh.compatibility.dshReleases`，那里同时列了 `0.2.2-rc.5` 和 `0.3.0-rc.2`。
+- **回归测试。** `npm test` 用假 Context 分别按 0.2.x 和 0.3.x 的路由契约挂载插件，检查 `/session-fts/api/*` 返回的是 JSON 而不是被 Host 吞成空体 400。
 
 ## 配置
 
@@ -156,7 +162,7 @@ dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts
 <a id="english"></a>
 ## English
 
-A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. No dependencies, no network access. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
+A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Tested on DSH 0.2.2-rc.5 and 0.3.0-rc.2: 0.2.x lets the plugin decide route access (`connection.requestRejection`) while 0.3.x removed that member and enforces it on the route via `auth`, so the plugin probes the capability and serves both contracts. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:xuhuaiqu/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. No dependencies, no network access. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 
