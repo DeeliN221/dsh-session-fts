@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-fts",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local full-text session search with CJK-aware matching and time-range filters",
   "license": "MIT",
   "author": "xuhuaiqu",

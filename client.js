@@ -109,7 +109,8 @@ window.__ModuleLoader__.load({
 .sfts-list{display:flex;flex-direction:column;gap:10px}
 .sfts-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:12px 14px;
   cursor:pointer;text-align:left;font:inherit;color:inherit;width:100%}
-.sfts-card:hover,.sfts-card:focus-visible{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);outline:none}
+.sfts-card-head,.sfts-match{width:100%;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:2px 4px}
+.sfts-card-head:hover,.sfts-match:hover{background:var(--dsw-alias-bg-layer-2)}
 .sfts-card-head{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
 .sfts-card-title{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sfts-card-sub{font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;flex-shrink:0}
@@ -123,7 +124,7 @@ window.__ModuleLoader__.load({
 .sfts-error{color:var(--dsw-alias-state-error-primary);font-size:13px}
 `
 
-    function makePage({ useT, openSession }) {
+    function makePage({ useT, openSession, openMatch }) {
       return function SessionFtsPage() {
         const t = useT()
         const [query, setQuery] = useState('')
@@ -133,7 +134,7 @@ window.__ModuleLoader__.load({
         const [cwd, setCwd] = useState('')
         const [roles, setRoles] = useState({ user: true, assistant: true, tool: true })
         const [sort, setSort] = useState('relevance')
-        const [subagents, setSubagents] = useState(false)
+        const [subagents, setSubagents] = useState(true)
         const [state, setState] = useState({ status: 'idle', value: null, error: null })
         const [status, setStatus] = useState(null)
         const inputRef = useRef(null)
@@ -240,15 +241,14 @@ window.__ModuleLoader__.load({
             !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
             value && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
             value ? h('div', { className: 'sfts-list' },
-              value.sessions.map(session => h('button', {
-                key: session.sessionId, type: 'button', className: 'sfts-card', title: t('open'),
-                onClick: () => openSession(session.sessionId),
+              value.sessions.map(session => h('article', {
+                key: session.sessionId, className: 'sfts-card',
               },
-              h('div', { className: 'sfts-card-head' },
+              h('button', { type: 'button', className: 'sfts-card-head', title: t('open'), onClick: () => openSession(session.sessionId) },
                 h('span', { className: 'sfts-card-title' }, session.title || t('untitled')),
                 h('span', { className: 'sfts-card-sub' },
                   `${baseName(session.cwd)} · ${fmt(t('hits'), { n: session.hits })} · ${fmtTime(session.lastMatchAt)}`)),
-              session.matches.map(match => h('div', { key: match.seq, className: 'sfts-match' },
+              session.matches.map(match => h('button', { key: match.seq, type: 'button', className: 'sfts-match', onClick: () => openMatch(session.sessionId, match.seq) },
                 h('span', { className: 'sfts-role' }, t(match.role)),
                 h('span', { className: 'sfts-snippet' },
                   h(Highlight, { text: match.snippet, terms }),
@@ -271,7 +271,49 @@ window.__ModuleLoader__.load({
           const ui = ctx.get('uiWorkspace')
           if (ui && typeof ui.openSession === 'function') ui.openSession(id)
         }
-        const Page = makePage({ useT, openSession })
+        let navigation = 0
+        ctx.effect(() => () => { navigation++ }, 'session-fts: cancel message navigation')
+        async function openMatch(id, seq) {
+          const current = ++navigation
+          openSession(id)
+          const binding = ctx.get('sessions')?.binding(id)
+          const conversation = ctx.get('uiConversation')
+          if (!binding?.session.loadThrough || !conversation || !Number.isSafeInteger(seq)) return
+          try {
+            await binding.session.loadThrough(seq)
+            const target = conversation.binding(binding).target('chat')
+            for (let attempt = 0; attempt < 40 && current === navigation; attempt++) {
+              if (ctx.get('sessions')?.binding(id) !== binding) return
+              const nodes = [...(target.getSnapshot()?.nodes?.values() ?? [])]
+              .sort((a, b) => a.anchorSeq - b.anchorSeq)
+            const node = nodes.find(n => n.data?.finalNode?.seq === seq || n.data?.seq === seq)
+              ?? nodes.find(n => n.anchorSeq >= seq && ['user', 'steering', 'assistant', 'assistant-step', 'tool-result', 'tool-call'].includes(n.kind))
+              ?? nodes.filter(n => n.anchorSeq <= seq && ['user', 'steering', 'assistant', 'assistant-step', 'tool-result', 'tool-call'].includes(n.kind)).at(-1)
+              if (node) {
+                const row = document.querySelector(`[data-chat-node-key="${window.CSS.escape(node.key)}"]`)
+                if (row) {
+                  const reveal = target => {
+                    for (const item of target.querySelectorAll?.('[data-turn-trigger]') ?? []) item.click()
+                  }
+                  for (let hidden = row.closest('[hidden="until-found"]'); hidden; hidden = hidden.parentElement?.closest('[hidden="until-found"]')) {
+                    hidden.dispatchEvent(new Event('beforematch', { bubbles: true }))
+                    reveal(hidden)
+                  }
+                  reveal(row.closest('[data-chat-group-key]') ?? row)
+                  if (row.getClientRects().length) {
+                    row.scrollIntoView({ block: 'center', behavior: 'instant' })
+                    row.animate([{ backgroundColor: 'rgba(255, 192, 45, .35)' }, { backgroundColor: 'transparent' }], { duration: 1800 })
+                    return
+                  }
+                }
+              }
+              await new Promise(resolve => setTimeout(resolve, 50))
+            }
+          } catch (error) {
+            console.warn('session-fts: could not reveal message', error)
+          }
+        }
+        const Page = makePage({ useT, openSession: id => { navigation++; openSession(id) }, openMatch })
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL, locale: NS }, Page))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: PANEL, order: 30, label: () => t('title'), locale: NS,
