@@ -7,6 +7,7 @@
  * machine; semantic warmup downloads model assets when not cached.
  */
 
+import { searchTasks } from './host/tasks.js'
 import { requestRejection } from './host/http-auth.js'
 import { homedir, hostname } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -340,9 +341,16 @@ export async function apply(ctx, rawConfig) {
             const disconnected = () => { if (!res.writableEnded) controller.abort() }
             res.once('close', disconnected)
             try {
-              const { result } = await search(await readJson(req), controller.signal)
-              if (!controller.signal.aborted) writeJson(res, 200, { ok: true, value: result })
+              const { request, result } = await search(await readJson(req), controller.signal)
+              const source = routeCtx.get('botTeamTaskSearch')
+              const tasks = source && !request.offset ? searchTasks(source.list(), request) : []
+              if (!controller.signal.aborted && !peer?.signal?.aborted) writeJson(res, 200, { ok: true, value: { ...result, tasks } })
             } finally { res.removeListener('close', disconnected) }
+          } else if (action === 'task' && req.method === 'POST') {
+            const key = await readJson(req)
+            const allowed = routeCtx.get('botTeamTaskSearch')?.list().some(task =>
+              task.groupId === key?.groupId && task.id === key?.id)
+            writeJson(res, 200, { ok: true, value: allowed === true && !peer?.signal?.aborted })
           } else if (action === 'status' && req.method === 'GET') {
             writeJson(res, 200, {
               ok: true,

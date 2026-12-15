@@ -9,8 +9,10 @@ window.__ModuleLoader__.load({
 
     const DICT = {
       zh: {
-        close: '关闭搜索', filters: '筛选', title: '会话搜索', placeholder: '搜索会话，空格分隔关键词', search: '搜索',
+        close: '关闭搜索', filters: '筛选', title: '会话搜索', placeholder: '搜索消息、任务号或分支', search: '搜索',
         range: '时间', today: '今天', d7: '近 7 天', d30: '近 30 天', d90: '近 90 天', all: '全部', custom: '自定义',
+        tasks: '群任务', taskMissing: '无法打开任务，请重新搜索并确认访问权限。',
+        pending: '待开始', in_progress: '执行中', delivered: '待验收', changes_requested: '待修改', accepted: '已验收', cancelled: '已取消',
         from: '从', to: '到', workspace: '工作区', allWorkspaces: '全部工作区', roles: '内容',
         user: '我', assistant: '助手', tool: '工具输出', sort: '排序', relevance: '相关度', recent: '最近',
         subagents: '包含子代理会话', results: '{sessions} 个会话 · {hits} 条消息', capped: '（结果较多，已截断）',
@@ -29,8 +31,10 @@ window.__ModuleLoader__.load({
         semanticReady: '语义搜索就绪 · {indexed}/{total}', semanticError: '语义搜索出错：{msg}',
       },
       en: {
-        close: 'Close search', filters: 'Filters', title: 'Session search', placeholder: 'Search sessions, separate terms with spaces', search: 'Search',
+        close: 'Close search', filters: 'Filters', title: 'Session search', placeholder: 'Search messages, task IDs or branches', search: 'Search',
         range: 'Time', today: 'Today', d7: 'Last 7 days', d30: 'Last 30 days', d90: 'Last 90 days', all: 'All time', custom: 'Custom',
+        tasks: 'Team tasks', taskMissing: 'Task unavailable. Search again and check access.',
+        pending: 'Pending', in_progress: 'In progress', delivered: 'Awaiting review', changes_requested: 'Changes requested', accepted: 'Accepted', cancelled: 'Cancelled',
         from: 'From', to: 'To', workspace: 'Workspace', allWorkspaces: 'All workspaces', roles: 'Content',
         user: 'Me', assistant: 'Assistant', tool: 'Tool output', sort: 'Sort', relevance: 'Relevance', recent: 'Recent',
         subagents: 'Include subagent sessions', results: '{sessions} sessions · {hits} messages', capped: ' (capped)',
@@ -135,6 +139,7 @@ window.__ModuleLoader__.load({
 .sfts-card:first-child{padding-top:0}
 .sfts-card:last-child{border-bottom:0}
 .sfts-hit{border:0;background:transparent;color:inherit;text-align:left;font:inherit;width:100%;min-width:0;cursor:pointer;padding:6px;border-radius:6px;min-height:40px}
+.sfts-hit:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 .sfts-hit:hover{background:var(--dsw-alias-bg-layer-2)}
 .sfts-card-head{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 .sfts-card-title{min-width:0;font-size:15px;font-weight:600;overflow-wrap:anywhere;line-height:1.4}
@@ -337,7 +342,7 @@ window.__ModuleLoader__.load({
       return { open, cancel, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot }
     }
 
-    function makePage({ useT, openSession, cancelNavigation }) {
+    function makePage({ useT, openSession, cancelNavigation, openTask }) {
       return function SessionFtsPage({ useSearch, closeSearch, setReady }) {
         const request = useSearch(value => value)
         const dialogRef = useRef(null)
@@ -354,6 +359,8 @@ window.__ModuleLoader__.load({
         const [state, setState] = useState({ status: 'idle', value: null, error: null })
         const [status, setStatus] = useState(null)
         const inputRef = useRef(null)
+        const taskRef = useRef(null)
+        const returnTo = useRef(null)
         const abortRef = useRef(null)
         const debounceRef = useRef(null)
         const statusAbortRef = useRef(null)
@@ -377,9 +384,16 @@ window.__ModuleLoader__.load({
           const dialog = dialogRef.current
           if (!dialog) return
           if (request.open) {
-            if (!dialog.open) dialog.showModal()
+            if (!dialog.open) {
+              returnTo.current = document.activeElement
+              dialog.showModal()
+            }
             inputRef.current?.focus()
-          } else if (dialog.open) dialog.close()
+          } else if (returnTo.current) {
+            if (dialog.open) dialog.close()
+            if (document.activeElement === document.body) returnTo.current.focus?.()
+            returnTo.current = null
+          }
         }, [request])
         useEffect(() => {
           if (!request.open) return
@@ -389,6 +403,7 @@ window.__ModuleLoader__.load({
           const timer = setInterval(loadStatus, 4000)
           return () => {
             mountedRef.current = false
+            taskRef.current?.abort()
             clearInterval(timer)
             statusAbortRef.current?.abort()
           }
@@ -401,6 +416,7 @@ window.__ModuleLoader__.load({
             [setRoles, roles], [setSort, sort], [setSubagents, subagents]]).get(setter)
           if (Object.is(current, next)) return
           cancelNavigation()
+          taskRef.current?.abort()
           abortRef.current?.abort()
           clearTimeout(debounceRef.current)
           setter(next)
@@ -426,7 +442,7 @@ window.__ModuleLoader__.load({
             setState(prev => ({
               status: 'done', error: null, key: searchKey,
               value: offset > 0 && prev.key === searchKey && prev.value
-                ? { ...value, sessions: [...prev.value.sessions, ...value.sessions] } : value,
+                ? { ...value, tasks: prev.value.tasks, sessions: [...prev.value.sessions, ...value.sessions] } : value,
             }))
           }).catch((error) => {
             if (controller.signal.aborted) return
@@ -469,7 +485,32 @@ window.__ModuleLoader__.load({
           cwd ? baseName(cwd) : t('allWorkspaces'),
           roleOptions.filter(role => roles[role]).map(role => t(role)).join(' / '), t(sort),
           subagents ? t('subagents') : ''].filter(Boolean).join(' · ')
-        const dismiss = () => { cancelNavigation(); closeSearch() }
+        const tasks = state.key === searchKey && request.open ? value?.tasks ?? [] : []
+        const dismiss = () => { taskRef.current?.abort(); cancelNavigation(); closeSearch() }
+        const choose = async ({ groupId, id }) => {
+          taskRef.current?.abort()
+          const guard = new AbortController()
+          taskRef.current = guard
+          try {
+            const allowed = await api('task', { groupId, id }, guard.signal)
+            if (guard.signal.aborted) return
+            if (allowed && openTask({ groupId, taskId: id })) { dismiss(); return }
+          } catch (error) {
+            if (guard.signal.aborted) return
+          }
+          setState(prev => ({ ...prev, status: 'error', error: t('taskMissing'), value: { ...prev.value, tasks: [] } }))
+          inputRef.current?.focus()
+        }
+        const move = event => {
+          if (event.nativeEvent?.isComposing || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
+          const rows = [...dialogRef.current.querySelectorAll('.sfts-hit')]
+          if (!rows.length) return
+          event.preventDefault()
+          const index = rows.indexOf(event.currentTarget)
+          const next = index + (event.key === 'ArrowDown' ? 1 : -1)
+          if (next < 0) inputRef.current?.focus()
+          else rows[Math.min(next, rows.length - 1)].focus()
+        }
         const navigate = (sessionId, seq) => { closeSearch(); openSession(sessionId, seq) }
         return h('dialog', { ref: dialogRef, className: 'sfts-dialog', 'aria-labelledby': 'sfts-title', onClose: closeSearch, onCancel: dismiss },
           h('div', { className: 'sfts-page' },
@@ -483,7 +524,7 @@ window.__ModuleLoader__.load({
               h('input', {
                 ref: inputRef, className: 'sfts-input', type: 'search', value: query, placeholder: t('placeholder'),
                 'aria-label': t('title'), name: 'query', autoCorrect: 'off', autoCapitalize: 'none', spellCheck: false,
-                onChange: e => change(setQuery, e.target.value),
+                onKeyDown: move, onChange: e => change(setQuery, e.target.value),
               }),
               h('button', { type: 'submit', className: 'sfts-btn primary' }, t('search'))),
             h('div', { className: 'sfts-modes', role: 'group', 'aria-label': t('mode') },
@@ -536,16 +577,21 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite' }, state.status === 'loading' ? t('searching') : ''),
             state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, fmt(t('error'), { msg: state.error })) : null,
             !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
-            value && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
+            tasks.length ? h('section', { 'aria-label': t('tasks'), className: 'sfts-list' },
+              tasks.map(task => h('article', { key: JSON.stringify([task.groupId, task.id]), className: 'sfts-card' },
+                h('button', { type: 'button', className: 'sfts-card-head sfts-hit', onKeyDown: move, onClick: () => choose(task) },
+                  h('span', { className: 'sfts-card-title' }, task.title),
+                  h('span', { className: 'sfts-card-sub' }, [task.groupTitle, t(task.status), task.branch, task.id].filter(Boolean).join(' · ')))))) : null,
+            value && !tasks.length && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
             value ? h('div', { className: 'sfts-list' },
               value.sessions.map(session => h('article', { key: session.sessionId, className: 'sfts-card' },
               h('button', { type: 'button', className: 'sfts-card-head sfts-hit', title: t('open'),
-                onClick: () => navigate(session.sessionId) },
+                onKeyDown: move, onClick: () => navigate(session.sessionId) },
                 h('span', { className: 'sfts-card-title' }, session.title || t('untitled')),
                 h('span', { className: 'sfts-card-sub' },
                   `${baseName(session.cwd)} · ${fmt(t('hits'), { n: session.hits })} · ${fmtTime(session.lastMatchAt)}`)),
               session.matches.map(match => h('button', { key: match.seq, type: 'button', className: 'sfts-match sfts-hit',
-                onClick: () => navigate(session.sessionId, match.seq),
+                onKeyDown: move, onClick: () => navigate(session.sessionId, match.seq),
                 'aria-label': `${t('open')} · ${t(match.role)} · ${fmtTime(match.time)} · #${match.seq}` },
                 h('span', { className: 'sfts-role' }, t(match.role)),
                 h('span', { className: 'sfts-snippet' },
@@ -580,7 +626,7 @@ window.__ModuleLoader__.load({
             message)
         }
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({ name: 'shell.overlay', id: 'session-fts-navigation', locale: NS }, NavigationNotice))
-        const Page = makePage({ useT, openSession: navigation.open, cancelNavigation: navigation.cancel })
+        const Page = makePage({ useT, openTask: key => ctx.get('botTeamTaskSearch')?.open(key), openSession: navigation.open, cancelNavigation: navigation.cancel })
         // The shell occurrence owns readiness, so an unmounted overlay never swallows search.
         let snapshot = { open: false, revision: 0 }, ready = false
         const listeners = new Set()

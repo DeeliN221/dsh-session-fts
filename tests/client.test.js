@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-function harness(locale = 'en') {
+function harness(locale = 'en', team) {
   const hooks = [], pending = [], timers = new Map(), intervals = new Map(), requests = [], dicts = {}
   let cursor = 0, dirty = true, tree, Page, props, opener, id = 0
   const registrations = [], disposers = []
@@ -16,7 +16,7 @@ function harness(locale = 'en') {
     useEffect(fn, deps) { const n = cursor++; if (!same(hooks[n]?.deps, deps)) { const previous = hooks[n]; hooks[n] = { deps }; pending.push(() => {previous?.cleanup?.(); hooks[n].cleanup = fn()}) } },
     useSyncExternalStore() {},
   }
-  vm.runInNewContext(source, { window: { __ModuleLoader__: { load(spec) { const plugin = spec.factory(() => React); plugin.apply({effect: fn => {const stop=fn(); if(typeof stop==='function') disposers.push(stop)}, get: name => name === 'uiWorkspace' ? {registerSearchHandler(fn) {opener=fn; return () => {opener=undefined}}} : undefined, locale: {register: (_, lang, dict) => dicts[lang] = dict, bind: () => key => dicts[locale][key], subscribe() {}, getSnapshot() {}}, slots: {inject: (_, fn) => fn(), register(meta, component) { registrations.push(meta); if (meta.id === 'session-fts-dialog') {Page = component; const injected=meta.inject(); props={...injected,useSearch:selector=>selector(injected.hooks.search.getSnapshot())}; injected.hooks.search.subscribe(()=>dirty=true)} }}}) } } }, URL, AbortController, document: { baseURI: 'https://example.test/base/' }, fetch(url, options) { return new Promise((resolve, reject) => requests.push({url, options, body: options.body && JSON.parse(options.body), resolve(value) {resolve({json: async () => ({ok: true, value})})}, reject})) }, setTimeout(fn) {const n = ++id; timers.set(n, fn); return n}, clearTimeout: n => timers.delete(n), setInterval(fn) {const n = ++id; intervals.set(n, fn); return n}, clearInterval: n => intervals.delete(n) })
+  vm.runInNewContext(source, { window: { __ModuleLoader__: { load(spec) { const plugin = spec.factory(() => React); plugin.apply({effect: fn => {const stop=fn(); if(typeof stop==='function') disposers.push(stop)}, get: name => name === 'botTeamTaskSearch' ? team : name === 'uiWorkspace' ? {registerSearchHandler(fn) {opener=fn; return () => {opener=undefined}}} : undefined, locale: {register: (_, lang, dict) => dicts[lang] = dict, bind: () => key => dicts[locale][key], subscribe() {}, getSnapshot() {}}, slots: {inject: (_, fn) => fn(), register(meta, component) { registrations.push(meta); if (meta.id === 'session-fts-dialog') {Page = component; const injected=meta.inject(); props={...injected,useSearch:selector=>selector(injected.hooks.search.getSnapshot())}; injected.hooks.search.subscribe(()=>dirty=true)} }}}) } } }, URL, AbortController, document: { baseURI: 'https://example.test/base/' }, fetch(url, options) { return new Promise((resolve, reject) => requests.push({url, options, body: options.body && JSON.parse(options.body), resolve(value) {resolve({json: async () => ({ok: true, value})})}, reject})) }, setTimeout(fn) {const n = ++id; timers.set(n, fn); return n}, clearTimeout: n => timers.delete(n), setInterval(fn) {const n = ++id; intervals.set(n, fn); return n}, clearInterval: n => intervals.delete(n) })
   const render = () => {let count=0; while(dirty) {assert.ok(++count<20); dirty=false; cursor=0; tree=Page(props); pending.splice(0).forEach(fn=>fn())}; return tree}
   const nodes = () => {render(); const result=[]; const walk = node => {if (node && typeof node==='object') {result.push(node); node.children?.forEach(walk)}}; walk(tree); return result}
   const text = node => typeof node === 'string' ? node : node?.children?.map(text).join('') || ''
@@ -64,4 +64,20 @@ test('unified overlay has no page/tab, accepts repeat opens and releases opener 
   app.close(); assert.equal(app.requests[0].options.signal.aborted,true)
   assert.equal(app.open(),true); assert.equal(app.requests.length,count+1)
   app.unmount(); assert.equal(app.open(),undefined)
+})
+
+test('the second namesake survives status refresh and a revoked task cannot open', async () => {
+  const opened = []
+  const app = harness('en', { open: key => opened.push([key.groupId, key.taskId]) })
+  app.type('Sync'); app.tick()
+  const tasks = ['a', 'b'].map(groupId => ({ groupId, id: '42', groupTitle: groupId, title: 'Sync', status: 'delivered' }))
+  app.requests.at(-1).resolve({ ...result('Sync'), tasks }); await app.flush()
+  const row = () => app.nodes().find(node => node.type === 'button' && app.text(node).includes('b · Awaiting review'))
+  assert.ok(row()); app.poll(); app.requests.at(-1).resolve(status('ready')); await app.flush()
+  row().props.onClick(); assert.equal(app.requests.at(-1).body.groupId, 'b')
+  app.requests.at(-1).resolve(false); await app.flush()
+  assert.equal(row(), undefined); assert.deepEqual(opened, [])
+  app.type('42'); app.tick(); app.requests.at(-1).resolve({ ...result('Sync'), tasks }); await app.flush()
+  row().props.onClick(); app.requests.at(-1).resolve(true); await app.flush()
+  assert.deepEqual(opened, [['b', '42']]); app.unmount()
 })

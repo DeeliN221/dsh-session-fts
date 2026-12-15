@@ -7,8 +7,9 @@ import {apply} from '../index.js'
 
 test('actual status route admits the new core and refuses auth failures without escaping as HTTP400',async t=>{
  const root=mkdtempSync(join(tmpdir(),'fts-http-auth-')),disposers=[];let route,connection;
+ const tasks=[{groupId:'g',id:'t'}];
  const ctx={sessions:{get:()=>undefined},sessionQuery:{listSessions:async()=>[]},tools:{register:()=>()=>{}},
-  get:()=>undefined,on:()=>{},effect(fn){const d=fn();if(typeof d==='function')disposers.push(d)},
+  get:name=>name==='botTeamTaskSearch'?{list:()=>tasks}:undefined,on:()=>{},effect(fn){const d=fn();if(typeof d==='function')disposers.push(d)},
   inject(names,fn){if(names.includes('webServer'))fn({...ctx,get connection(){return connection},
    webServer:{register(value){route=value;return()=>{route=undefined}}}})}};
  t.after(async()=>{for(const d of disposers.reverse())await d();assert(root.startsWith(join(tmpdir(),'fts-http-auth-')));rmSync(root,{recursive:true,force:true})});
@@ -22,4 +23,16 @@ test('actual status route admits the new core and refuses auth failures without 
   await route.handler({method:'GET',url:'/session-fts/api/status',headers:{host:'dsh.example',origin:'https://dsh.example'}},res, next.admit && status===200 ? peer : undefined);
   assert.equal(actual,status);assert.equal(body.ok,status===200);
  }
+ connection={admit:()=>({peer})};
+ async function open(groupId){
+  let reply;
+  await route.handler({method:'POST',url:'/session-fts/api/task',headers:{host:'dsh.example',origin:'https://dsh.example'},
+   async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify({groupId,id:'t'}))}},
+   {writeHead(status){assert.equal(status,200)},end(data){reply=JSON.parse(data)}},peer);
+  return reply.value;
+ }
+ assert.equal(await open('g'),true);
+ assert.equal(await open('other'),false);
+ tasks.length=0;
+ assert.equal(await open('g'),false);
 })
