@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
       zh: {
         close: '关闭搜索', filters: '筛选', title: '会话搜索', placeholder: '搜索消息、任务号或分支', search: '搜索',
         range: '时间', today: '今天', d7: '近 7 天', d30: '近 30 天', d90: '近 90 天', all: '全部', custom: '自定义',
+        waiting: '等你答复', changed: '有新消息', unavailable: '群动态暂不可用', refresh: '刷新结果',
         tasks: '群任务', taskMissing: '无法打开任务，请重新搜索并确认访问权限。',
         pending: '待开始', in_progress: '执行中', delivered: '待验收', changes_requested: '待修改', accepted: '已验收', cancelled: '已取消',
         from: '从', to: '到', workspace: '工作区', allWorkspaces: '全部工作区', roles: '内容',
@@ -33,6 +34,7 @@ window.__ModuleLoader__.load({
       en: {
         close: 'Close search', filters: 'Filters', title: 'Session search', placeholder: 'Search messages, task IDs or branches', search: 'Search',
         range: 'Time', today: 'Today', d7: 'Last 7 days', d30: 'Last 30 days', d90: 'Last 90 days', all: 'All time', custom: 'Custom',
+        waiting: 'Awaiting your reply', changed: 'New messages', unavailable: 'Team activity unavailable', refresh: 'Refresh results',
         tasks: 'Team tasks', taskMissing: 'Task unavailable. Search again and check access.',
         pending: 'Pending', in_progress: 'In progress', delivered: 'Awaiting review', changes_requested: 'Changes requested', accepted: 'Accepted', cancelled: 'Cancelled',
         from: 'From', to: 'To', workspace: 'Workspace', allWorkspaces: 'All workspaces', roles: 'Content',
@@ -112,7 +114,7 @@ window.__ModuleLoader__.load({
 .sfts-btn.primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-bg-base));min-width:64px}
 .sfts-btn.small{min-height:36px;padding:4px 8px;font-size:12px;background:transparent}
 .sfts-btn:disabled,.sfts-chip:disabled{opacity:.5;cursor:not-allowed}
-.sfts-page :is(button,input,select,summary):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+.sfts-page :is(button,input,select,summary):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,currentColor);outline-offset:2px}
 .sfts-page ::selection{background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-bg-base)}
 .sfts-modes{display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-size:13px}
 .sfts-modes>span:first-child{margin-inline-end:8px;color:var(--dsw-alias-label-secondary)}
@@ -342,6 +344,86 @@ window.__ModuleLoader__.load({
       return { open, cancel, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) }, getSnapshot: () => snapshot }
     }
 
+    // Only observe groups represented in this result page. Retain IDs, never message or question text.
+    async function teamRead(path, signal, body) {
+      const response = await fetch(`/api/bot-team.${path}`, {
+        signal, cache: 'no-store', ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      })
+      const data = await response.json()
+      if (!response.ok || !data.ok) throw new Error('Team activity unavailable')
+      return data
+    }
+
+    async function waitingTasks(groupId, result, signal) {
+      const questions = result.interactions.filter(q => q.groupId === groupId && q.kind === 'question' && q.state === 'pending' && q.sessionId && q.membershipId)
+      const waiting = new Set()
+      // Resolve each session against its latest bot turn, including turns older than the first page.
+      let before = Infinity
+      while (questions.length && !signal.aborted) {
+        const page = await teamRead(`messages?groupId=${encodeURIComponent(groupId)}&limit=50${Number.isFinite(before) ? `&beforeSeq=${before}` : ''}`, signal)
+        if (!questions.some(q => q.conversationId === page.currentConversationId)) break
+        for (const message of page.messages.reverse()) {
+          if (message.groupId !== groupId || message.author?.type !== 'bot' || message.conversationId !== page.currentConversationId) continue
+          const index = questions.findIndex(q => q.conversationId === message.conversationId && q.membershipId === message.author.membershipId && q.sessionId === message.meta?.execution?.sessionId)
+          if (index < 0) continue
+          questions.splice(index, 1)
+          if (message.status === 'pending' && message.meta.taskId) waiting.add(message.meta.taskId)
+        }
+        const oldest = page.messages.at(-1)?.seq
+        if (!page.hasMore || !(oldest < before)) break
+        before = oldest
+      }
+      return waiting
+    }
+
+    function useTaskActivity(tasks) {
+      const [activity, setActivity] = useState(null)
+      useEffect(() => {
+        if (!tasks?.length) return
+        const controller = new AbortController()
+        const { signal } = controller
+        const groups = new Set(tasks.map(task => task.groupId))
+        const waiting = new Map()
+        let changed = false, unavailable = false
+        const publish = () => {
+          if (!signal.aborted) setActivity({ tasks, waiting: new Map(waiting), changed, unavailable })
+        }
+        const failed = () => { unavailable = true; publish() }
+        const cursors = new Map()
+        async function check(groupId) {
+          const after = cursors.get(groupId)
+          const page = await teamRead(`messages?groupId=${encodeURIComponent(groupId)}&limit=1${after === undefined ? '' : `&afterSeq=${after}`}`, signal)
+          if (after === undefined) cursors.set(groupId, page.messages[0]?.seq ?? 0)
+          else if (page.messages.length) { changed = true; publish() }
+        }
+        // Answers update the interaction revision without necessarily adding a message.
+        const revisions = new Map()
+        async function checkQuestions(groupId) {
+          const { result } = await teamRead('action', signal, { action: 'interaction.list', payload: { groupId } })
+          const revision = JSON.stringify([result.epoch, result.revision])
+          if (revisions.get(groupId) === revision) return
+          waiting.set(groupId, await waitingTasks(groupId, result, signal))
+          revisions.set(groupId, revision)
+          publish()
+        }
+        let timer
+        const poll = async () => {
+          await Promise.all([...groups].flatMap(groupId => [
+            !changed && check(groupId).catch(failed),
+            checkQuestions(groupId).catch(() => {
+              waiting.delete(groupId)
+              revisions.delete(groupId)
+              failed()
+            }),
+          ]))
+          if (!signal.aborted) timer = setTimeout(poll, 4000)
+        }
+        poll()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [tasks])
+      return activity?.tasks === tasks ? activity : null
+    }
+
     function makePage({ useT, openSession, cancelNavigation, openTask }) {
       return function SessionFtsPage({ useSearch, closeSearch, setReady }) {
         const request = useSearch(value => value)
@@ -425,6 +507,7 @@ window.__ModuleLoader__.load({
             : { ...prev, status: 'loading', error: null })
         }
         const run = useCallback((offset) => {
+          taskRef.current?.abort()
           clearTimeout(debounceRef.current)
           abortRef.current?.abort()
           const q = query.trim()
@@ -439,6 +522,7 @@ window.__ModuleLoader__.load({
           setState(prev => ({ ...prev, status: 'loading', error: null }))
           api('search', body, controller.signal).then((value) => {
             if (controller.signal.aborted) return
+            if (!offset) taskRef.current?.abort()
             setState(prev => ({
               status: 'done', error: null, key: searchKey,
               value: offset > 0 && prev.key === searchKey && prev.value
@@ -486,6 +570,7 @@ window.__ModuleLoader__.load({
           roleOptions.filter(role => roles[role]).map(role => t(role)).join(' / '), t(sort),
           subagents ? t('subagents') : ''].filter(Boolean).join(' · ')
         const tasks = state.key === searchKey && request.open ? value?.tasks ?? [] : []
+        const activity = useTaskActivity(tasks.length ? tasks : null)
         const dismiss = () => { taskRef.current?.abort(); cancelNavigation(); closeSearch() }
         const choose = async ({ groupId, id }) => {
           taskRef.current?.abort()
@@ -494,7 +579,7 @@ window.__ModuleLoader__.load({
           try {
             const allowed = await api('task', { groupId, id }, guard.signal)
             if (guard.signal.aborted) return
-            if (allowed && openTask({ groupId, taskId: id })) { dismiss(); return }
+            if (allowed === true && openTask({ groupId, taskId: id })) { dismiss(); return }
           } catch (error) {
             if (guard.signal.aborted) return
           }
@@ -511,8 +596,15 @@ window.__ModuleLoader__.load({
           if (next < 0) inputRef.current?.focus()
           else rows[Math.min(next, rows.length - 1)].focus()
         }
-        const navigate = (sessionId, seq) => { closeSearch(); openSession(sessionId, seq) }
-        return h('dialog', { ref: dialogRef, className: 'sfts-dialog', 'aria-labelledby': 'sfts-title', onClose: closeSearch, onCancel: dismiss },
+        const navigate = (sessionId, seq) => { taskRef.current?.abort(); closeSearch(); openSession(sessionId, seq) }
+        // Escape on a nonempty search field otherwise clears the query and keeps the dialog open.
+        const escape = event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return
+          event.preventDefault()
+          dismiss()
+        }
+        return h('dialog', { ref: dialogRef, className: 'sfts-dialog', 'aria-labelledby': 'sfts-title', onKeyDown: escape,
+          onClose: event => { if (!event.currentTarget.open) closeSearch() }, onCancel: dismiss },
           h('div', { className: 'sfts-page' },
           h('style', null, CSS),
           h('div', { className: 'sfts-inner' },
@@ -578,10 +670,16 @@ window.__ModuleLoader__.load({
             state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, fmt(t('error'), { msg: state.error })) : null,
             !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
             tasks.length ? h('section', { 'aria-label': t('tasks'), className: 'sfts-list' },
+              h('div', { className: 'sfts-meta' },
+                h('span', { role: 'status' }, [t('tasks'), activity?.changed && t('changed'), activity?.unavailable && t('unavailable')].filter(Boolean).join(' · ')),
+                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => { inputRef.current?.focus(); run(0) } }, t('refresh'))),
               tasks.map(task => h('article', { key: JSON.stringify([task.groupId, task.id]), className: 'sfts-card' },
-                h('button', { type: 'button', className: 'sfts-card-head sfts-hit', onKeyDown: move, onClick: () => choose(task) },
+                h('button', { type: 'button', className: 'sfts-card-head sfts-hit', onKeyDown: move, onBlur: () => taskRef.current?.abort(), onClick: () => choose(task) },
                   h('span', { className: 'sfts-card-title' }, task.title),
-                  h('span', { className: 'sfts-card-sub' }, [task.groupTitle, t(task.status), task.branch, task.id].filter(Boolean).join(' · ')))))) : null,
+                  h('span', { className: 'sfts-card-sub' },
+                    [task.groupTitle, t(task.status)].filter(Boolean).join(' · '),
+                    activity?.waiting.get(task.groupId)?.has(task.id) ? h('strong', { style: { color: 'var(--dsw-alias-label-primary)' } }, ` · ${t('waiting')}`) : null,
+                    ` · ${[task.branch, task.id].filter(Boolean).join(' · ')}`))))) : null,
             value && !tasks.length && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
             value ? h('div', { className: 'sfts-list' },
               value.sessions.map(session => h('article', { key: session.sessionId, className: 'sfts-card' },
