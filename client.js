@@ -106,7 +106,18 @@ window.__ModuleLoader__.load({
 .sfts-inner{display:flex;flex-direction:column;gap:12px;padding:20px}
 .sfts-header{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .sfts-title{font-size:18px;font-weight:600;margin:0}
-.sfts-close{display:grid;place-items:center;width:40px;height:40px;flex:none}
+.sfts-btn.sfts-icon{position:relative;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;flex:none;background:transparent}
+.sfts-icon::after{display:none;content:attr(aria-label);position:absolute;z-index:1;inset-inline-end:0;top:100%;border-radius:5px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);padding:5px 9px;pointer-events:none}
+.sfts-icon:focus-visible::after{display:block}
+@media(hover:hover){.sfts-icon:hover::after{display:block}}
+.sfts-tasks{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.sfts-tasks [role=status]{flex:1;min-width:0;font-weight:400;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.sfts-tasks strong,.sfts-waiting{font-weight:600;color:var(--dsw-alias-state-business-primary,currentColor)}
+.sfts-task{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;line-height:1.5;overflow-wrap:anywhere}
+.sfts-task b{font-size:13px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+.sfts-task .sfts-waiting{margin-inline-start:auto;font-size:13px}
+.sfts-task:focus-visible{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,transparent);outline-color:var(--dsw-alias-state-business-primary)}
+.sfts-task .sfts-card-sub{width:100%}
 .sfts-bar{display:flex;gap:8px;align-items:stretch}
 .sfts-input{flex:1 1 0;min-width:0;min-height:44px;padding:10px 12px;border-radius:8px;border:1px solid var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;font-size:16px;caret-color:var(--dsw-alias-state-business-primary)}
 .sfts-input::placeholder{color:var(--dsw-alias-label-secondary);opacity:1}
@@ -156,7 +167,7 @@ window.__ModuleLoader__.load({
 @media(max-width:600px){
  .sfts-dialog{width:calc(100% - 16px);max-height:calc(100dvh - 16px);margin:8px auto;border-radius:10px}
  .sfts-inner{padding:12px;gap:8px}
- .sfts-btn,.sfts-chip,.sfts-select,.sfts-date,.sfts-check,.sfts-hit,.sfts-close{min-height:44px}
+ .sfts-btn,.sfts-chip,.sfts-select,.sfts-date,.sfts-check,.sfts-hit,.sfts-btn.sfts-icon{min-height:44px;min-width:44px}
  .sfts-select,.sfts-date{font-size:16px}
  .sfts-filter-details>summary,.sfts-index summary{min-height:44px}
  .sfts-filters{grid-template-columns:1fr;gap:8px}
@@ -610,7 +621,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'sfts-inner' },
             h('div', { className: 'sfts-header' },
               h('h2', { className: 'sfts-title', id: 'sfts-title' }, t('title')),
-              h('button', { type: 'button', className: 'sfts-btn sfts-close', 'aria-label': t('close'), onClick: dismiss },
+              h('button', { type: 'button', className: 'sfts-btn sfts-icon sfts-close', 'aria-label': t('close'), onClick: dismiss },
                 h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, 'aria-hidden': true }, h('path', { d: 'm6 6 12 12M18 6 6 18' })))),
             h('form', { className: 'sfts-bar', role: 'search', onSubmit: (e) => { e.preventDefault(); run(0) } },
               h('input', {
@@ -670,16 +681,19 @@ window.__ModuleLoader__.load({
             state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, fmt(t('error'), { msg: state.error })) : null,
             !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
             tasks.length ? h('section', { 'aria-label': t('tasks'), className: 'sfts-list' },
-              h('div', { className: 'sfts-meta' },
-                h('span', { role: 'status' }, [t('tasks'), activity?.changed && t('changed'), activity?.unavailable && t('unavailable')].filter(Boolean).join(' · ')),
-                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => { inputRef.current?.focus(); run(0) } }, t('refresh'))),
+              h('div', { className: 'sfts-tasks' }, t('tasks'),
+                h('span', { role: 'status' },
+                  activity?.changed ? h('strong', null, t('changed')) : null,
+                  activity?.unavailable ? ` ${t('unavailable')}` : null),
+                h('button', { type: 'button', className: 'sfts-btn sfts-icon', 'aria-label': t('refresh'), onClick: () => { inputRef.current?.focus(); run(0) } },
+                  h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+                    h('path', { d: 'M20 5v5h-5M20 10a8.25 8.25 0 1 0 0 4' })))),
               tasks.map(task => h('article', { key: JSON.stringify([task.groupId, task.id]), className: 'sfts-card' },
-                h('button', { type: 'button', className: 'sfts-card-head sfts-hit', onKeyDown: move, onBlur: () => taskRef.current?.abort(), onClick: () => choose(task) },
+                h('button', { type: 'button', className: 'sfts-hit sfts-task', onKeyDown: move, onBlur: () => taskRef.current?.abort(), onClick: () => choose(task) },
                   h('span', { className: 'sfts-card-title' }, task.title),
-                  h('span', { className: 'sfts-card-sub' },
-                    [task.groupTitle, t(task.status)].filter(Boolean).join(' · '),
-                    activity?.waiting.get(task.groupId)?.has(task.id) ? h('strong', { style: { color: 'var(--dsw-alias-label-primary)' } }, ` · ${t('waiting')}`) : null,
-                    ` · ${[task.branch, task.id].filter(Boolean).join(' · ')}`))))) : null,
+                  task.groupTitle ? h('b', null, task.groupTitle) : null,
+                  activity?.waiting.get(task.groupId)?.has(task.id) ? h('strong', { className: 'sfts-waiting' }, t('waiting')) : null,
+                  h('span', { className: 'sfts-card-sub' }, [t(task.status), task.branch, task.id].filter(Boolean).join(' · ')))))) : null,
             value && !tasks.length && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
             value ? h('div', { className: 'sfts-list' },
               value.sessions.map(session => h('article', { key: session.sessionId, className: 'sfts-card' },

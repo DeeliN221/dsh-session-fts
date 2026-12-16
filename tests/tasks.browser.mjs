@@ -73,8 +73,9 @@ try {
     await page.waitForFunction(() => window.showSearch())
     await input.fill(query)
     await page.getByText(/等你答复/).waitFor()
-    assert.match(await tasks.first().innerText(), /甲组 · 待验收 · fix\/sync/)
-    assert.match(await tasks.nth(1).innerText(), /乙组 · 执行中 · 等你答复/)
+    assert.match(await tasks.first().innerText(), /甲组\s*待验收 · fix\/sync/)
+    assert.match(await tasks.nth(1).innerText(), /乙组\s*等你答复\s*执行中/)
+    assert.equal(await page.getByRole('button', { name: '刷新结果' }).locator('svg').count(), 1)
   }
   await open('同步')
   await page.keyboard.press('ArrowDown')
@@ -93,7 +94,7 @@ try {
   rows[1].updatedAt -= 2000
   await open('fix/sync')
   rows[1].updatedAt += 2000
-  await page.getByText('刷新结果').click()
+  await page.getByRole('button', { name: '刷新结果' }).click()
   await tasks.first().filter({ hasText: '乙组' }).waitFor()
   assert.equal(await page.getByText(/有新消息/).count(), 0)
   await page.keyboard.press('Escape')

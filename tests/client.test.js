@@ -72,7 +72,7 @@ test('the second namesake survives status refresh and a revoked task cannot open
   app.type('Sync'); app.tick()
   const tasks = ['a', 'b'].map(groupId => ({ groupId, id: '42', groupTitle: groupId, title: 'Sync', status: 'delivered' }))
   app.requests.at(-1).resolve({ ...result('Sync'), tasks }); await app.flush()
-  const row = () => app.nodes().find(node => node.type === 'button' && app.text(node).includes('b · Awaiting review'))
+  const row = () => app.nodes().find(node => node.type === 'button' && app.text(node.children[1]) === 'b' && app.text(node).includes('Awaiting review'))
   assert.ok(row()); app.poll(); app.requests.at(-1).resolve(status('ready')); await app.flush()
   row().props.onClick(); assert.equal(app.requests.at(-1).body.groupId, 'b')
   app.requests.at(-1).resolve(false); await app.flush()
