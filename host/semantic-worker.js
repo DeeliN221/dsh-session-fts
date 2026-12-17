@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, openSync, closeSync, chmodSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync, chmodSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as sqliteVec from 'sqlite-vec'
@@ -77,8 +77,16 @@ async function initialize() {
   // network access downloads model assets; inference uses the CPU in this worker.
   const { pipeline, env } = await import('@huggingface/transformers')
   env.backends.onnx.numThreads = 1
-  extractor = await pipeline('feature-extraction', options.model, {
-    dtype: 'q8', device: 'cpu', cache_dir: options.cacheDir,
+  // A complete unpacked model can be loaded offline even when the library's cache layout changes.
+  const directory = options.cacheDir && /^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(options.model)
+    ? resolve(options.cacheDir, options.model) : undefined
+  const local = directory && ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx']
+    .every(name => {
+      const file = statSync(resolve(directory, name), { throwIfNoEntry: false })
+      return file?.isFile() && file.size > 0
+    })
+  extractor = await pipeline('feature-extraction', local ? directory : options.model, {
+    dtype: 'q8', device: 'cpu', cache_dir: options.cacheDir, local_files_only: Boolean(local),
     session_options: { intraOpNumThreads: 1, interOpNumThreads: 1, executionMode: 'sequential' },
   })
 }

@@ -20,7 +20,7 @@ export class SemanticSearch {
     this.worker = worker
     worker.on('message', message => {
       if (message.closed) { this.closedAck?.(); return }
-      if (this.closed) return
+      if (this.closed || this.worker !== worker) return
       if (message.status) { this.status = message.status; return }
       const request = this.pending.get(message.id)
       if (!request) return
@@ -29,15 +29,14 @@ export class SemanticSearch {
       else request.resolve(message.result)
     })
     const fail = error => {
-      if (!this.closed) this.status = { ...this.status, phase: 'error', ready: false, error: error.message, lastError: error.message }
+      if (this.worker !== worker) return
+      this.worker = null
+      this.status = { ...this.status, phase: 'error', ready: false, error: error.message, lastError: error.message }
       for (const request of this.pending.values()) request.reject(error)
       this.pending.clear()
     }
     worker.on('error', fail)
-    worker.on('exit', code => {
-      if (this.worker === worker) this.worker = null
-      if (!this.closed) fail(new Error(`Semantic worker exited unexpectedly (code ${code})`))
-    })
+    worker.on('exit', code => fail(new Error(`Semantic worker exited unexpectedly (code ${code})`)))
   }
 
   _request(type, query) {
