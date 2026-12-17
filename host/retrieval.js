@@ -33,6 +33,7 @@ export class SessionRetrieval {
     this.identity = Object.freeze({ ...identity })
     this.localSearch = localSearch
     this.timeoutMs = options.timeoutMs ?? 1800
+    this.crossDevice = options.crossDevice === true
     this.remote = null
     this.active = 0
     this.maxConcurrent = options.maxConcurrent ?? 2
@@ -73,13 +74,14 @@ export class SessionRetrieval {
           fallback = error.code ?? 'central_unavailable'
         }
       }
+      if (!result && input.requireCentral) throw failure('CENTRAL_UNAVAILABLE')
       if (!result) {
         const remaining = Math.max(1, deadline - Date.now())
         result = (await bounded(s => this.localSearch(request, s, remaining), remaining, signal)).result
       }
       const hits = []
       const seen = new Set()
-      for (const session of result.sessions ?? []) for (const match of session.matches ?? []) {
+      for (const session of backend === 'local' ? result.sessions ?? [] : []) for (const match of session.matches ?? []) {
         const ref = { ...this.identity, sessionId: session.sessionId, seq: match.seq,
           time: match.time, workspace: session.cwd, source: 'dsh-native-event' }
         if (!Number.isSafeInteger(ref.seq) || ref.seq < 0 || !Number.isFinite(match.time)) continue
@@ -89,6 +91,7 @@ export class SessionRetrieval {
       if (backend === 'central') hits.push(...result.hits)
       const safe = hits.filter(hit => {
         if (hit.userId !== this.identity.userId || hit.profile !== this.identity.profile) return false
+        if (input.devices && !input.devices.has(hit.deviceId)) return false
         if (hit.deviceId === this.identity.deviceId && hit.sessionId === input.excludeSessionId) return false
         if (scope === 'workspace' && !scopes.some(s => hit.deviceId === s.deviceId && hit.cwd === s.cwd)) return false
         const time = hit.time ?? Date.parse(hit.createdAt)

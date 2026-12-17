@@ -10,13 +10,13 @@ import {EventEmitter} from 'node:events';
 const core=process.env.DSH_CORE_ROOT;
 const tc=process.env.TC_ROOT;
 const fts=process.env.FTS_ROOT;
-assert(core&&tc&&fts,'DSH_CORE_ROOT, TC_ROOT, FTS_ROOT required');
+assert(core&&fts,'DSH_CORE_ROOT, FTS_ROOT required');
 const req=createRequire(core+'/packages/client/connection/package.json');
 const {Context}=await import(req.resolve('@deepseek-ai/cordis'));
 const Connection=await import(pathToFileURL(core+'/packages/client/connection/lib/index.js'));
 const Token=await import(pathToFileURL(core+'/packages/host/authentication-token/lib/index.js'));
 const {WebServer}=await import(pathToFileURL(core+'/packages/host/webserver/lib/index.js'));
-const Cron=await import(pathToFileURL(tc+'/modules/cron/index.js'));
+const Cron=tc && await import(pathToFileURL(tc+'/modules/cron/index.js'));
 const Fts=await import(pathToFileURL(fts+'/index.js'));
 const ctx=new Context(),root=mkdtempSync(join(tmpdir(),'dsh-real-cookie-'));
 let record;
@@ -32,8 +32,10 @@ try{
  const login=await fetch(entries[0].url,{redirect:'manual'});assert([302,303].includes(login.status));
  const cookie=login.headers.get('set-cookie')?.split(';',1)[0];assert(cookie?.startsWith('dsh-auth-'));
  // Real browser cookie is exchanged by the actual token provider. Never log it.
- const cronFiber=ctx.plugin({inject:['webServer','connection'],apply(c){Cron.apply(c,{dir:join(root,'cron'),pollMs:600000})}});await cronFiber.await();
- const ftsFiber=ctx.plugin(Fts,{path:join(root,'fts.sqlite'),startupDelayMs:600000,refreshIntervalMs:0,semantic:{enabled:false}});await ftsFiber.await();
+ if(Cron){const cronFiber=ctx.plugin({inject:['webServer','connection'],apply(c){Cron.apply(c,{dir:join(root,'cron'),pollMs:600000})}});await cronFiber.await();}
+ const ftsFiber=ctx.plugin(Fts,{crossDevice:{devices:{laptop:''}},path:join(root,'fts.sqlite'),startupDelayMs:600000,refreshIntervalMs:0,semantic:{enabled:false}});await ftsFiber.await();
+ const service=ctx.get('sessionRetrieval');
+ const detach=service.registerRemote({identity:service.identity,search:async()=>({hits:[]})});
  await new Promise(setImmediate);
  // A strict consumer has only connection, never its nested authentication service.
  let strictPeerResult;
@@ -52,7 +54,7 @@ try{
   results.push({path,method,origin:origin===null?'absent':'same-origin-or-test',host:host??new URL(base).host,credential:auth===cookie?'valid':'invalid',status:response.status,json:!!payload});
   return {status:response.status,payload,text};
  }
- const routes=[['/plugins/dsh-cron/state',{}],['/plugins/dsh-cron/action',{method:'POST',body:{action:'validate',job:{id:'fixture',enabled:false,cron:'* * * * *',timeZone:'UTC',command:['true'],timeoutSeconds:1,catchUp:false}}}],['/session-fts/api/status',{}],['/session-fts/api/search',{method:'POST',body:{query:'DEPLOYMENT_OK',scope:'all',days:0,limit:5}}]];
+ const routes=[...(Cron ? [['/plugins/dsh-cron/state',{}],['/plugins/dsh-cron/action',{method:'POST',body:{action:'validate',job:{id:'fixture',enabled:false,cron:'* * * * *',timeZone:'UTC',command:['true'],timeoutSeconds:1,catchUp:false}}}]] : []),['/session-fts/api/central',{method:'POST',body:{query:'DEPLOYMENT_OK'}}],['/session-fts/api/status',{}],['/session-fts/api/search',{method:'POST',body:{query:'DEPLOYMENT_OK',scope:'all',days:0,limit:5}}]];
  const expectOld=process.env.EXPECT_OLD==='1';
  for(const [path,options] of routes){
   for(const origin of [null,base]){const r=await request(path,{...options,origin});assert.equal(r.status,expectOld?403:200,JSON.stringify({path,body:r.text}));}
@@ -75,5 +77,6 @@ try{
   }
   await guest.dispose();
  }
+ detach();
  console.log(JSON.stringify({expectedOld:expectOld,actualTokenProvider:true,actualWebServer:true,strictConsumerFailure:strictPeerResult,results,peerControls,tempRoot:root}));
 }finally{await ctx.fiber.dispose()}

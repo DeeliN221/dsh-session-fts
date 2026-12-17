@@ -4,7 +4,7 @@
  * Host half: owns a derived SQLite FTS5 index under the DSH home, keeps it in
  * step with the Session corpus, serves the Web page's search route, and
  * registers the `session_fts_search` agent tool. Inference and indexes stay on this
- * machine; semantic warmup downloads model assets when not cached.
+ * machine. Explicit cross-device searches use the configured memory service.
  */
 
 import { searchTasks } from './host/tasks.js'
@@ -14,7 +14,7 @@ import { isAbsolute, join } from 'node:path'
 import { AsyncFtsStore } from './host/lexical.js'
 import { Indexer } from './host/indexer.js'
 import { SemanticSearch } from './host/semantic.js'
-import { compileQuery } from './host/text.js'
+import { compileQuery, makeSnippet } from './host/text.js'
 import { SessionRetrieval, evidenceId } from './host/retrieval.js'
 
 export const name = 'session-fts'
@@ -229,8 +229,61 @@ function validateToolArgs(args) {
   }
 }
 
+// An empty address allows searching a device without advertising a deep link.
+function deviceLinks(config) {
+  if (config === undefined) return new Map()
+  const devices = config?.devices
+  if (!devices || typeof devices !== 'object' || Array.isArray(devices)) throw new TypeError('session-fts: expected crossDevice.devices')
+  if (Object.keys(devices).length > 32) throw new TypeError('session-fts: at most 32 devices')
+  const links = new Map()
+  for (const [id, address] of Object.entries(devices)) {
+    if (!id.trim() || id.length > 160 || id.trim() !== id || typeof address !== 'string') throw new TypeError('session-fts: invalid device entry')
+    if (address) {
+      const url = URL.parse(address)
+      if (url?.protocol !== 'https:' || url.username || url.password || /[?#]/.test(address)) {
+        throw new TypeError('session-fts: device links require an HTTPS base URL without credentials, query or fragment')
+      }
+    }
+    links.set(id, address)
+  }
+  return links
+}
+
+async function searchDevices(input, config, retrieval, links, signal) {
+  const { query, terms, from, to } = normalizeRequest({ query: input?.query, from: input?.from, to: input?.to }, config)
+  const { hits } = await retrieval.search({ query, from, to, backend: 'central', requireCentral: true,
+    devices: new Set(links.keys()), scope: 'all', limit: 20 }, config.identity, signal)
+  const groups = new Map()
+  let totalHits = 0
+  for (const hit of hits) {
+    const { sessionId, deviceId, time, role } = hit
+    if (!sessionId || !Number.isFinite(time) || !['user', 'assistant'].includes(role)) continue
+    const key = JSON.stringify([deviceId, sessionId])
+    let session = groups.get(key)
+    if (!session) {
+      const local = deviceId === config.identity.deviceId
+      const address = links.get(deviceId)
+      let href = null
+      // The task center accepts only native session links. Legacy IDs remain searchable.
+      if (!local && address && /^session-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sessionId)) {
+        const url = new URL(address)
+        url.searchParams.set('session', sessionId)
+        href = url.href
+      }
+      session = { deviceId, sessionId, local, href, cwd: hit.cwd, lastMatchAt: time, hits: 0, matches: [] }
+      groups.set(key, session)
+    }
+    session.lastMatchAt = Math.max(session.lastMatchAt, time)
+    session.hits++
+    totalHits++
+    session.matches.push({ id: hit.id, seq: hit.seq, role, time, snippet: makeSnippet(hit.content, terms) })
+  }
+  return { sessions: [...groups.values()], totalSessions: groups.size, totalHits }
+}
+
 export async function apply(ctx, rawConfig) {
   const config = resolveConfig(rawConfig)
+  const links = deviceLinks(rawConfig?.crossDevice)
   const optionsKey = JSON.stringify({ tools: config.tools, maxDocChars: config.maxDocChars, identity: config.identity, v: 2 })
   const store = new AsyncFtsStore(config.path, optionsKey, {
     sourceId: config.sourceId,
@@ -289,7 +342,7 @@ export async function apply(ctx, rawConfig) {
     return { request, result }
   }
 
-  const retrieval = new SessionRetrieval(config.identity, search)
+  const retrieval = new SessionRetrieval(config.identity, search, { crossDevice: links.size > 0 })
   ctx.provide?.('sessionRetrieval', retrieval)
 
   ctx.effect(() => ctx.tools.register({
@@ -336,11 +389,19 @@ export async function apply(ctx, rawConfig) {
         const url = new URL(req.url ?? '/', 'http://localhost')
         const action = url.pathname.slice(url.pathname.indexOf(ROUTE) + ROUTE.length).replace(/^\/+/, '')
         try {
-          if (action === 'search' && req.method === 'POST') {
+          if ((action === 'search' || action === 'central') && req.method === 'POST') {
             const controller = new AbortController()
             const disconnected = () => { if (!res.writableEnded) controller.abort() }
             res.once('close', disconnected)
             try {
+              if (action === 'central') {
+                if (peer?.principal?.kind !== 'owner' || peer.signal?.aborted !== false) return writeJson(res, 403, { ok: false, error: 'forbidden' })
+                if (!links.size) return writeJson(res, 403, { ok: false, error: 'cross_device_disabled' })
+                const signal = AbortSignal.any([controller.signal, peer.signal])
+                const value = await searchDevices(await readJson(req), config, retrieval, links, signal)
+                if (!signal.aborted) writeJson(res, 200, { ok: true, value })
+                return
+              }
               const { request, result } = await search(await readJson(req), controller.signal)
               const source = routeCtx.get('botTeamTaskSearch')
               const tasks = source && !request.offset ? searchTasks(source.list(), request) : []
@@ -358,6 +419,7 @@ export async function apply(ctx, rawConfig) {
                 ...await store.stats(),
                 indexing: indexer.state,
                 semantic: semantic.status,
+                crossDevice: retrieval.crossDevice,
                 path: config.path,
                 indexToolOutput: config.tools,
                 defaultDays: config.defaultDays,
@@ -374,7 +436,10 @@ export async function apply(ctx, rawConfig) {
           }
         } catch (error) {
           const status = error instanceof SearchInputError || error instanceof SyntaxError ? 400 : 500
-          writeJson(res, status, { ok: false, error: String(error?.message ?? error) })
+          if (action === 'central') {
+            if (!peer?.signal?.aborted && !res.destroyed) writeJson(res, status === 400 ? 400 : 503,
+              { ok: false, error: status === 400 ? 'invalid_search' : 'central_unavailable' })
+          } else writeJson(res, status, { ok: false, error: String(error?.message ?? error) })
         }
       },
     }), 'session-fts: route')

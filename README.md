@@ -31,7 +31,8 @@ DSH 内置的会话搜索后端用的是 SQLite FTS5 的 `unicode61` 分词器�
 
 ## 功能
 
-- **本地检索。** 全文索引默认在 `~/.dsh/session-fts.sqlite`，语义向量在相邻的 `.semantic.sqlite` 文件。模型首次使用时下载到本地缓存，推理及检索在本机执行，不上传会话原文。索引只从会话日志派生，插件不会写会话日志。
+- **本地检索。** 全文索引默认在 `~/.dsh/session-fts.sqlite`，语义向量在相邻的 `.semantic.sqlite` 文件。优先使用缓存目录下完整的本地模型。缺少模型时首次使用会尝试下载，推理及检索在本机执行，不上传会话原文。索引只从会话日志派生，插件不会写会话日志。
+- **跨设备全文。** 默认关闭。启用后，在会话搜索框选择“跨设备全文”会将关键词、设备标识和时间范围发给已配置的会话记忆服务。搜索同一用户、同一配置下已同步的对话，按相关度最多显示 20 条消息，多个关键词可命中其中任意一个。关闭搜索框后回到本机全文。中央服务不可用时可手动切回本机，智能体搜索工具仍只查本机。
 - **分层搜索。** 标题只查询会话元数据；全文使用中文逐字 FTS5 索引；语义使用 multilingual-e5-small 量化模型和 sqlite-vec。语义尚未就绪或失败时，标题与全文仍可使用。
 - **中文可用。** 入库前给每个中日韩字符两边加空格，让它成为单独的词元；查询编译成连续字符的短语，所以命中结果和字面子串一致。英文按单词匹配，结尾是字母或数字时也匹配前缀（`sqlite` 能找到 `sqlite3`）。
 - **时间范围。** 今天、近 7 / 30 / 90 天、全部、自定义起止日期，默认近 30 天。
@@ -162,10 +163,23 @@ dsh plugin --profile web add github:DeeliN221/dsh-session-fts
 - SQLite 同步调用在专属 worker 执行，Host 不执行查询或索引写入；取消进行中的同步语句会丢弃结果，语句本身结束前仍占用 worker 队列槽。
 - 同机多个 DSH 进程可以共享本地磁盘上的同一完整语料索引；必须使用一致的 sourceId 与提取配置。语义刷新通过跨进程租约协调，模型身份冲突明确拒绝。跨设备通过服务接口同步，不能把 SQLite 放到 SMB/NFS 上共享。
 
+### 启用跨设备全文
+
+在同一实例启用 `dsh-session-memory` 并配置中央服务和凭据。两个插件的用户、设备和配置标识须一致。在搜索插件的配置中列出最多 32 台设备，每个设备标识不超过 160 个字符。空映射关闭入口。示例如下。
+
+```yaml
+crossDevice:
+  devices:
+    desktop: ""
+    laptop: "https://laptop.example.com/"
+```
+
+本机会话在当前窗口打开。远端地址须为不含凭据、查询和片段的 HTTPS 基址。目标设备需要登录并启用支持会话链接的任务中心。打开已归档的会话可能会将它恢复到会话列表。地址留空或远端编号不受支持时只显示片段。
+
 <a id="english"></a>
 ## English
 
-A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:DeeliN221/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. No dependencies, no network access. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
+A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:DeeliN221/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. Semantic search uses a complete local model when available and may download missing model files. Cross-device full text is opt-in. Selecting it sends search terms, up to 32 configured device IDs and date bounds to the configured session memory service and shows up to 20 synced messages for the same user and profile on allowed devices. The agent tool stays local. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 

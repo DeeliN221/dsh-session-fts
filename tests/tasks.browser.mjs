@@ -23,6 +23,10 @@ try {
   await page.evaluate(() => {
     const dicts = {}
     window.opened = []
+    window.remoteQueries = []
+    window.semanticQueries = 0
+    window.semantic = { phase: 'indexing', ready: true, indexed: 1, total: 2 }
+    window.open = (...args) => { window.remoteTab = args }
     window.seq = 52
     window.answered = false
     window.allowed = true
@@ -30,7 +34,19 @@ try {
       const { pathname, searchParams } = new URL(url, document.baseURI)
       const body = options.body && JSON.parse(options.body)
       const response = data => Response.json({ ok: true, ...data })
-      if (pathname.endsWith('/status')) return response({ value: { workspaces: [], sessions: 0, documents: 0 } })
+      if (pathname.endsWith('/status')) return response({ value: { crossDevice: true, semantic: window.semantic, workspaces: [], sessions: 0, documents: 0 } })
+      if (pathname.endsWith('/central')) {
+        window.remoteQueries.push(body)
+        if (body.query === 'offline') return response({ ok: false, error: 'central_unavailable' })
+        const time = Date.now()
+        const id = 'session-00000000-0000-0000-0000-000000000012'
+        const matches = [{ id: 'm', role: 'user', time, seq: null, snippet: `同步 ${body.query}` }]
+        const sessions = ['desktop', 'laptop'].map((deviceId, i) => ({ deviceId, sessionId: id,
+          cwd: '/projects/example', local: false, href: i ? `https://example.test/?session=${id}` : null,
+          lastMatchAt: time, hits: 1, matches }))
+        return response({ value: { totalHits: 2, totalSessions: 2, sessions } })
+      }
+      if (pathname.endsWith('/search') && body.mode === 'semantic') window.semanticQueries++
       if (pathname.endsWith('/search')) return response({ value: { tasks: await window.searchRows(body), totalHits: 0, totalSessions: 0, sessions: [] } })
       if (pathname.endsWith('/task')) return response({ value: window.allowed && body.groupId === 'b' && body.id === 'T-42' })
       if (pathname === '/api/bot-team.action' && body.action === 'interaction.list') {
@@ -106,6 +122,33 @@ try {
   await page.getByRole('alert').waitFor()
   assert.equal(await tasks.count(), 0)
   assert.equal(await page.evaluate(() => window.opened.length), 1)
+  assert.deepEqual(await page.evaluate(() => window.remoteQueries), [])
+  await page.getByText('跨设备全文', { exact: true }).click()
+  await page.getByText(/仅预览/).waitFor()
+  assert.equal(await page.locator('.sfts-card-head').count(), 2)
+  assert.equal(await page.locator('.sfts-select').count(), 1)
+  assert.equal(await page.locator('.sfts-index').count(), 0)
+  assert.deepEqual(await page.evaluate(() => Object.keys(window.remoteQueries[0]).sort()), ['from', 'query'])
+  await input.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.remoteTab),
+    ['https://example.test/?session=session-00000000-0000-0000-0000-000000000012', '_blank', 'noopener,noreferrer'])
+  for (const width of [390, 630, 1280]) {
+    await page.setViewportSize({ width, height: 820 })
+    if (process.env.SCREEN_DIR) await page.locator('dialog').screenshot({ path: join(process.env.SCREEN_DIR, `central-${width}.png`) })
+    assert.ok(await page.locator('dialog').evaluate(el => el.scrollWidth <= el.clientWidth))
+  }
+  await input.fill('offline')
+  await page.getByText(/跨设备搜索暂不可用/).waitFor()
+  assert.equal(await page.locator('.sfts-hit').count(), 0)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#editor:focus')
+  await open('T-42')
+  assert.equal(await page.evaluate(() => window.remoteQueries.length), 2)
+  await page.getByText('语义', { exact: true }).click()
+  await page.waitForFunction(() => window.semanticQueries === 1)
+  await page.evaluate(() => { window.semantic = { phase: 'ready', ready: true, indexed: 2, total: 2 } })
+  await page.waitForFunction(() => window.semanticQueries === 2)
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

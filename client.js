@@ -26,6 +26,9 @@ window.__ModuleLoader__.load({
         navigationLimit: '历史过长，已停止自动加载。请在会话中加载更早消息后重试。', navigationStalled: '历史加载未能前进，请检查连接后重试。',
         navigationView: '无法显示目标消息，请切换到聊天视图后重试。', navigationTimeout: '定位超时，请重试。', navigationFailed: '无法打开目标消息，请检查连接后重试。',
         open: '打开会话', mode: '搜索方式', titleMode: '标题', fulltextMode: '全文', semanticMode: '语义',
+        centralMode: '跨设备全文', centralHint: '搜索已同步的对话，按相关度显示最多 20 条消息',
+        centralError: '跨设备搜索暂不可用，请重试或切回本机全文', invalidSearch: '请检查关键词和日期范围',
+        previewOnly: '仅预览', openRemote: '在新标签页打开 {device} 上的会话，已归档的会话会恢复',
         searching: '正在搜索…', semanticDisabled: '语义搜索未启用；请先配置嵌入模型。',
         semanticWaiting: '等待其他进程完成索引，已提交内容仍可查询',
         semanticLoading: '正在加载语义搜索…', semanticIndexing: '正在建立语义索引 {indexed}/{total}',
@@ -49,6 +52,9 @@ window.__ModuleLoader__.load({
         navigationLimit: 'History loading limit reached. Load earlier messages in the conversation and retry.', navigationStalled: 'History loading made no progress. Check the connection and retry.',
         navigationView: 'Cannot display this message. Switch to the Chat view and retry.', navigationTimeout: 'Message navigation timed out. Retry.', navigationFailed: 'Cannot open this message. Check the connection and retry.',
         open: 'Open session', mode: 'Search mode', titleMode: 'Title', fulltextMode: 'Full text', semanticMode: 'Semantic',
+        centralMode: 'Across devices', centralHint: 'Search synced conversations by relevance, up to 20 messages',
+        centralError: 'Cross-device search is unavailable. Retry or switch to local full text.', invalidSearch: 'Check the keywords and date range.',
+        previewOnly: 'Preview only', openRemote: 'Open session on {device} in a new tab and restore it if archived',
         searching: 'Searching…', semanticDisabled: 'Semantic search is disabled; configure an embedding model to enable it.',
         semanticWaiting: 'Waiting for another process to finish indexing. Committed content is still searchable.',
         semanticLoading: 'Loading semantic search…', semanticIndexing: 'Indexing semantic search {indexed}/{total}',
@@ -153,7 +159,8 @@ window.__ModuleLoader__.load({
 .sfts-card:last-child{border-bottom:0}
 .sfts-hit{border:0;background:transparent;color:inherit;text-align:left;font:inherit;width:100%;min-width:0;cursor:pointer;padding:6px;border-radius:6px;min-height:40px}
 .sfts-hit:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
-.sfts-hit:hover{background:var(--dsw-alias-bg-layer-2)}
+.sfts-hit:disabled{cursor:default;opacity:1;user-select:text}
+.sfts-hit:enabled:hover{background:var(--dsw-alias-bg-layer-2)}
 .sfts-card-head{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 .sfts-card-title{min-width:0;font-size:15px;font-weight:600;overflow-wrap:anywhere;line-height:1.4}
 .sfts-card-sub{font-size:12px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;line-height:1.5}
@@ -442,6 +449,7 @@ window.__ModuleLoader__.load({
         const t = useT()
         const [query, setQuery] = useState('')
         const [mode, setMode] = useState('fulltext')
+        const central = mode === 'central'
         const [range, setRange] = useState('30')
         const [customFrom, setCustomFrom] = useState('')
         const [customTo, setCustomTo] = useState('')
@@ -489,6 +497,11 @@ window.__ModuleLoader__.load({
           }
         }, [request])
         useEffect(() => {
+          if (request.open || !central) return
+          setMode('fulltext')
+          setState({ status: 'idle', value: null, error: null })
+        }, [request.open, central])
+        useEffect(() => {
           if (!request.open) return
           mountedRef.current = true
           loadStatus()
@@ -515,7 +528,7 @@ window.__ModuleLoader__.load({
           setter(next)
           setState(prev => setter === setQuery && !String(next).trim()
             ? { status: 'idle', value: null, error: null }
-            : { ...prev, status: 'loading', error: null })
+            : { ...prev, value: setter === setMode || central ? null : prev.value, status: 'loading', error: null })
         }
         const run = useCallback((offset) => {
           taskRef.current?.abort()
@@ -526,12 +539,13 @@ window.__ModuleLoader__.load({
           const controller = new AbortController()
           abortRef.current = controller
           const selectedRoles = Object.entries(roles).filter(([, on]) => on).map(([role]) => role)
-          const body = {
-            query: q, mode, ...rangeBounds(range, customFrom, customTo), cwd: cwd || undefined, sort,
+          const bounds = rangeBounds(range, customFrom, customTo)
+          const body = central ? { query: q, ...bounds } : {
+            query: q, mode, ...bounds, cwd: cwd || undefined, sort,
             roles: selectedRoles.length === 3 ? undefined : selectedRoles, includeSubagents: subagents, limit: 20, offset,
           }
           setState(prev => ({ ...prev, status: 'loading', error: null }))
-          api('search', body, controller.signal).then((value) => {
+          api(central ? 'central' : 'search', body, controller.signal).then((value) => {
             if (controller.signal.aborted) return
             if (!offset) taskRef.current?.abort()
             setState(prev => ({
@@ -541,7 +555,7 @@ window.__ModuleLoader__.load({
             }))
           }).catch((error) => {
             if (controller.signal.aborted) return
-            setState(prev => ({ ...prev, status: 'error', error: String(error?.message ?? error) }))
+            setState(prev => ({ ...prev, value: central ? null : prev.value, status: 'error', error: String(error?.message ?? error) }))
           })
         }, [query, mode, range, customFrom, customTo, cwd, roles, sort, subagents, searchKey])
 
@@ -554,7 +568,7 @@ window.__ModuleLoader__.load({
             clearTimeout(debounceRef.current)
             abortRef.current?.abort()
           }
-        }, [run, request.open])
+        }, [run, request.open, mode === 'semantic' && status?.semantic?.ready && (status.semantic.phase === 'ready' ? 'ready' : status.semantic.indexed > 0)])
         useEffect(() => {
           if (mode === 'semantic' && status?.semantic?.phase === 'disabled') change(setMode, 'fulltext')
         }, [mode, status?.semantic?.phase])
@@ -577,9 +591,9 @@ window.__ModuleLoader__.load({
 
         const summary = [t(RANGES.find(([id]) => id === range)?.[1] || 'custom'),
           range === 'custom' ? [customFrom, customTo].filter(Boolean).join(' – ') : '',
-          cwd ? baseName(cwd) : t('allWorkspaces'),
+          ...(central ? [] : [cwd ? baseName(cwd) : t('allWorkspaces'),
           roleOptions.filter(role => roles[role]).map(role => t(role)).join(' / '), t(sort),
-          subagents ? t('subagents') : ''].filter(Boolean).join(' · ')
+          subagents ? t('subagents') : ''])].filter(Boolean).join(' · ')
         const tasks = state.key === searchKey && request.open ? value?.tasks ?? [] : []
         const activity = useTaskActivity(tasks.length ? tasks : null)
         const dismiss = () => { taskRef.current?.abort(); cancelNavigation(); closeSearch() }
@@ -599,7 +613,7 @@ window.__ModuleLoader__.load({
         }
         const move = event => {
           if (event.nativeEvent?.isComposing || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
-          const rows = [...dialogRef.current.querySelectorAll('.sfts-hit')]
+          const rows = [...dialogRef.current.querySelectorAll('.sfts-hit:enabled')]
           if (!rows.length) return
           event.preventDefault()
           const index = rows.indexOf(event.currentTarget)
@@ -607,7 +621,18 @@ window.__ModuleLoader__.load({
           if (next < 0) inputRef.current?.focus()
           else rows[Math.min(next, rows.length - 1)].focus()
         }
-        const navigate = (sessionId, seq) => { taskRef.current?.abort(); closeSearch(); openSession(sessionId, seq) }
+        const navigation = (session, seq) => {
+          if (central && !session.local) {
+            const title = session.href ? fmt(t('openRemote'), { device: session.deviceId }) : t('previewOnly')
+            return { title, disabled: !session.href, onKeyDown: move,
+              onClick: () => window.open(session.href, '_blank', 'noopener,noreferrer') }
+          }
+          return { title: t('open'), onKeyDown: move, onClick: () => {
+            taskRef.current?.abort()
+            closeSearch()
+            openSession(session.sessionId, seq ?? undefined)
+          } }
+        }
         // Escape on a nonempty search field otherwise clears the query and keeps the dialog open.
         const escape = event => {
           if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return
@@ -632,11 +657,12 @@ window.__ModuleLoader__.load({
               h('button', { type: 'submit', className: 'sfts-btn primary' }, t('search'))),
             h('div', { className: 'sfts-modes', role: 'group', 'aria-label': t('mode') },
               h('span', null, t('mode')),
-              ['title', 'fulltext', 'semantic'].map(id => h('span', { key: id, title: id === 'semantic' && semantic?.phase === 'disabled' ? t('semanticDisabled') : undefined },
+              ['title', 'fulltext', 'semantic', ...(status?.crossDevice ? ['central'] : [])].map(id => h('span', { key: id, title: id === 'semantic' && semantic?.phase === 'disabled' ? t('semanticDisabled') : undefined },
                 h('button', { type: 'button', className: 'sfts-chip', 'aria-pressed': mode === id,
                   disabled: id === 'semantic' && semantic?.phase === 'disabled',
                   onClick: () => change(setMode, id) }, t(`${id}Mode`))))),
-            mode === 'semantic' || semantic?.phase === 'error'
+            central ? h('div', { className: 'sfts-feedback' }, t('centralHint'))
+              : mode === 'semantic' || semantic?.phase === 'error'
               ? h('div', { className: semantic?.phase === 'error' ? 'sfts-error' : 'sfts-feedback', role: 'status', 'aria-live': 'polite' }, semanticText) : null,
             h('details', { className: 'sfts-filter-details' },
               h('summary', null, t('filters'), h('span', { className: 'sfts-filter-summary' }, summary)),
@@ -649,6 +675,7 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'date', className: 'sfts-date', 'aria-label': t('from'), value: customFrom, onChange: e => change(setCustomFrom, e.target.value) }),
                   h('span', null, '–'),
                   h('input', { type: 'date', className: 'sfts-date', 'aria-label': t('to'), value: customTo, onChange: e => change(setCustomTo, e.target.value) })) : null),
+              !central && h(React.Fragment, null,
               h('div', { className: 'sfts-group' },
                 h('span', null, t('workspace')),
                 h('select', { className: 'sfts-select', value: cwd, onChange: e => change(setCwd, e.target.value), 'aria-label': t('workspace') },
@@ -664,11 +691,11 @@ window.__ModuleLoader__.load({
                 h('select', { className: 'sfts-select', 'aria-label': t('sort'), value: sort, onChange: e => change(setSort, e.target.value) },
                   ['relevance', 'recent'].map(id => h('option', { key: id, value: id }, t(id))))),
               h('label', { className: 'sfts-check' },
-                h('input', { type: 'checkbox', checked: subagents, onChange: e => change(setSubagents, e.target.checked) }), t('subagents')))),
+                h('input', { type: 'checkbox', checked: subagents, onChange: e => change(setSubagents, e.target.checked) }), t('subagents'))))),
             h('div', { className: 'sfts-meta' },
               h('span', null,
                 value ? fmt(t('results'), { sessions: value.totalSessions, hits: value.totalHits }) + (value.truncated ? t('capped') : '') : ''),
-              h('details', { className: 'sfts-index' },
+              !central && h('details', { className: 'sfts-index' },
                 h('summary', null,
                 status ? (indexing
                   ? fmt(t('indexing'), { done: status.indexing.done, total: status.indexing.total })
@@ -678,8 +705,9 @@ window.__ModuleLoader__.load({
                 h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', {}).then(loadStatus).catch(() => {}) }, t('reindex')),
                 h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(loadStatus).catch(() => {}) }, t('rebuild'))))),
             h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite' }, state.status === 'loading' ? t('searching') : ''),
-            state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, fmt(t('error'), { msg: state.error })) : null,
-            !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
+            state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, central
+              ? t(state.error === 'invalid_search' ? 'invalidSearch' : 'centralError') : fmt(t('error'), { msg: state.error })) : null,
+            !central && !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
             tasks.length ? h('section', { 'aria-label': t('tasks'), className: 'sfts-list' },
               h('div', { className: 'sfts-tasks' }, t('tasks'),
                 h('span', { role: 'status' },
@@ -696,15 +724,16 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'sfts-card-sub' }, [t(task.status), task.branch, task.id].filter(Boolean).join(' · ')))))) : null,
             value && !tasks.length && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
             value ? h('div', { className: 'sfts-list' },
-              value.sessions.map(session => h('article', { key: session.sessionId, className: 'sfts-card' },
-              h('button', { type: 'button', className: 'sfts-card-head sfts-hit', title: t('open'),
-                onKeyDown: move, onClick: () => navigate(session.sessionId) },
-                h('span', { className: 'sfts-card-title' }, session.title || t('untitled')),
+              value.sessions.map(session => h('article', { key: JSON.stringify([session.deviceId, session.sessionId]), className: 'sfts-card' },
+              h('button', { type: 'button', className: 'sfts-card-head sfts-hit', ...navigation(session) },
+                h('span', { className: 'sfts-card-title' }, central
+                  ? [session.deviceId, baseName(session.cwd), session.local ? '' : session.href ? '↗' : t('previewOnly')].filter(Boolean).join(' · ')
+                  : session.title || t('untitled')),
                 h('span', { className: 'sfts-card-sub' },
-                  `${baseName(session.cwd)} · ${fmt(t('hits'), { n: session.hits })} · ${fmtTime(session.lastMatchAt)}`)),
-              session.matches.map(match => h('button', { key: match.seq, type: 'button', className: 'sfts-match sfts-hit',
-                onKeyDown: move, onClick: () => navigate(session.sessionId, match.seq),
-                'aria-label': `${t('open')} · ${t(match.role)} · ${fmtTime(match.time)} · #${match.seq}` },
+                  [central ? '' : baseName(session.cwd), fmt(t('hits'), { n: session.hits }), fmtTime(session.lastMatchAt)].filter(Boolean).join(' · '))),
+              session.matches.map(match => h('button', { key: match.id ?? match.seq, type: 'button', className: 'sfts-match sfts-hit',
+                ...navigation(session, match.seq),
+                'aria-label': central ? undefined : `${t('open')} · ${t(match.role)} · ${fmtTime(match.time)} · #${match.seq}` },
                 h('span', { className: 'sfts-role' }, t(match.role)),
                 h('span', { className: 'sfts-snippet' },
                   h(Highlight, { text: match.snippet, terms }),
