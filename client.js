@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
         none: '没有找到匹配内容。可以减少关键词或放宽时间范围。', more: '加载更多', untitled: '未命名会话',
         hits: '{n} 处', indexed: '已索引 {sessions} 个会话 · {docs} 条消息', indexing: '正在索引 {done}/{total}',
         reindex: '重新扫描', rebuild: '重建索引', error: '搜索失败：{msg}', hint: '输入关键词开始搜索。索引只保存在本机。',
-        open: '打开会话',
+        open: '打开会话', feedback: '联系作者',
       },
       en: {
         title: 'Session search', placeholder: 'Search earlier sessions (space-separated terms must all match)', search: 'Search',
@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
         none: 'No matches. Try fewer terms or a wider time range.', more: 'Load more', untitled: 'Untitled session',
         hits: '{n} hits', indexed: 'Indexed {sessions} sessions · {docs} messages', indexing: 'Indexing {done}/{total}',
         reindex: 'Rescan', rebuild: 'Rebuild index', error: 'Search failed: {msg}', hint: 'Type to search. The index stays on this machine.',
-        open: 'Open session',
+        open: 'Open session', feedback: 'Report an issue',
       },
     }
     const RANGES = [['today', 'today'], ['7', 'd7'], ['30', 'd30'], ['90', 'd90'], ['all', 'all'], ['custom', 'custom']]
@@ -91,7 +91,7 @@ window.__ModuleLoader__.load({
   background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;outline:none}
 .sfts-input:focus{border-color:var(--dsw-alias-brand-primary)}
 .sfts-btn{height:36px;padding:0 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);
-  color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+  color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center}
 .sfts-btn:hover{background:var(--dsw-alias-bg-layer-2)}
 .sfts-btn.primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:#fff}
 .sfts-btn.small{height:26px;padding:0 10px;font-size:12px}
@@ -236,7 +236,8 @@ window.__ModuleLoader__.load({
                   : fmt(t('indexed'), { sessions: status.sessions, docs: status.documents })) : ''),
               h('span', { className: 'sfts-meta-actions' },
                 h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', {}).then(loadStatus).catch(() => {}) }, t('reindex')),
-                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(loadStatus).catch(() => {}) }, t('rebuild')))),
+                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(loadStatus).catch(() => {}) }, t('rebuild')),
+                h('a', { className: 'sfts-btn small', href: 'https://github.com/xuhuaiqu/dsh-session-fts/issues/new', target: '_blank', rel: 'noopener noreferrer' }, t('feedback')))),
             state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, fmt(t('error'), { msg: state.error })) : null,
             !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
             value && value.sessions.length === 0 ? h('div', { className: 'sfts-empty' }, t('none')) : null,
