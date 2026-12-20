@@ -10,7 +10,7 @@ DeepSeek Harness（DSH）的本地会话全文搜索插件：中文按字面子�
 
 DeepSeek Harness（DSH）的本地分层会话搜索插件：标题、中文全文和多语言语义搜索，共用时间范围与工作区筛选。
 
-本仓库基于 [xuhuaiqu/dsh-session-fts](https://github.com/xuhuaiqu/dsh-session-fts) 的 MIT 版本维护扩展，保留上游署名与许可证。安装本 fork 的版本化发布物，见 [分层搜索说明](docs/LAYERED-SEARCH.md)；上游安装命令只安装原版全文功能。
+本仓库基于 [xuhuaiqu/dsh-session-fts](https://github.com/xuhuaiqu/dsh-session-fts) 的 MIT 版本维护扩展，保留上游署名与许可证。DeeliN221 持有版权的原创改动采用 [MITNC-1.0](LICENSE-MITNC)。安装本 fork 的版本化发布物，见 [分层搜索说明](docs/LAYERED-SEARCH.md)；上游安装命令只安装原版全文功能。
 
 Local full-text search over earlier DeepSeek Harness sessions, with reliable Chinese matching, time-range filters, a unified workspace search dialog, and an agent tool. [English summary](#english).
 
@@ -183,7 +183,7 @@ A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessio
 
 ## License
 
-[MIT](LICENSE)
+The upstream plugin by xuhuaiqu remains under [MIT](LICENSE). [MITNC-1.0](LICENSE-MITNC) applies only to original contributions whose copyright belongs to DeeliN221.
 
 ## Unified entry maintenance note — 2026-11-22
 

@@ -2,7 +2,7 @@
   "name": "dsh-session-fts",
   "version": "0.3.12",
   "description": "Local layered title, CJK full-text and multilingual semantic session search",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE-MITNC",
   "author": "xuhuaiqu",
   "repository": {
     "type": "git",
@@ -37,7 +37,8 @@
     "docs",
     "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "LICENSE-MITNC"
   ],
   "dsh": {
     "bundle": {
