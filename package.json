@@ -56,7 +56,8 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.5": "compatible"
+        "0.2.2-rc.5": "compatible",
+        "0.3.0-rc.2": "compatible"
       }
     },
     "manifestVersion": 1
@@ -68,10 +69,11 @@
   },
   "engines": {
     "node": ">=24.9",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || 0.3.0-rc.1 || 0.3.0-rc.2"
+    "dsh": ">=0.2.2-rc.1 <0.4.0"
   },
   "scripts": {
-    "test": "node --test tests/*.test.js",
+    "test": "node --test tests/*.test.js && node test/compat.test.mjs",
+    "test:compat": "node test/compat.test.mjs",
     "check": "node --check index.js && node --check client.js && node --check host/semantic-worker.js",
     "bench": "node --expose-gc tests/search.perf.mjs",
     "test:semantic": "node tests/semantic-smoke.js",

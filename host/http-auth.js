@@ -2,7 +2,10 @@
 export function requestRejection(req, getConnection, peer) {
   try {
     const connection = getConnection()
-    const admit = connection?.admit
+    // No Connection service on this Context: the WebServer enforces the route's
+    // `auth` admission before the handler runs.
+    if (connection == null) return undefined
+    const admit = connection.admit
     if (admit !== undefined && typeof admit !== 'function') return 403
     if (typeof admit === 'function') {
       // This Peer comes only from the WebServer handler's third argument.

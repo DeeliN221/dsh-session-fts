@@ -312,7 +312,6 @@ export async function apply(ctx, rawConfig) {
     await semantic.close()
     await store.close()
   }, 'session-fts: store')
-  await store.ready
 
   ctx.on('session/event', (session) => {
     if (session?.id !== undefined) indexer.touch(session.id)
@@ -375,11 +374,23 @@ export async function apply(ctx, rawConfig) {
     },
   }), 'session-fts: tool')
 
-  ctx.inject(['webServer', 'connection'], (routeCtx) => {
-    const fence = (req, peer) => requestRejection(req, () => routeCtx.connection, peer)
+  // Route admission moved between releases: 0.2.x exposes
+  // `connection.requestRejection` and lets the plugin answer a rejected request
+  // itself; 0.3.x exposes `connection.admit` and enforces admission on the route
+  // through `auth` (default `required`) before the handler runs. Probe the
+  // capability instead of pinning one release, so a single build serves both.
+  ctx.inject(['webServer'], (routeCtx) => {
+    const routeConnection = () => typeof routeCtx.get === 'function'
+      ? routeCtx.get('connection') ?? routeCtx.connection
+      : routeCtx.connection
+    const legacyAdmission = typeof routeConnection()?.requestRejection === 'function'
+    const fence = (req, peer) => requestRejection(req, routeConnection, peer)
     routeCtx.effect(() => routeCtx.webServer.register({
       kind: 'prefix',
       path: ROUTE,
+      // Releases that no longer hand the decision to the plugin still admit the
+      // caller through the route's own `auth` gate before the handler runs.
+      ...(legacyAdmission ? {} : { auth: 'required' }),
       handler: async (req, res, peer) => {
         const rejection = fence(req, peer)
         if (rejection !== undefined) {
@@ -392,7 +403,7 @@ export async function apply(ctx, rawConfig) {
           if ((action === 'search' || action === 'central') && req.method === 'POST') {
             const controller = new AbortController()
             const disconnected = () => { if (!res.writableEnded) controller.abort() }
-            res.once('close', disconnected)
+            res.once?.('close', disconnected)
             try {
               if (action === 'central') {
                 if (peer?.principal?.kind !== 'owner' || peer.signal?.aborted !== false) return writeJson(res, 403, { ok: false, error: 'forbidden' })
@@ -406,7 +417,7 @@ export async function apply(ctx, rawConfig) {
               const source = routeCtx.get('botTeamTaskSearch')
               const tasks = source && !request.offset ? searchTasks(source.list(), request) : []
               if (!controller.signal.aborted && !peer?.signal?.aborted) writeJson(res, 200, { ok: true, value: { ...result, tasks } })
-            } finally { res.removeListener('close', disconnected) }
+            } finally { res.removeListener?.('close', disconnected) }
           } else if (action === 'task' && req.method === 'POST') {
             const key = await readJson(req)
             const allowed = routeCtx.get('botTeamTaskSearch')?.list().some(task =>
@@ -444,6 +455,9 @@ export async function apply(ctx, rawConfig) {
       },
     }), 'session-fts: route')
   })
+  // Register routes and tools synchronously so the Host sees them as soon as
+  // this entry starts; storage readiness is awaited last.
+  await store.ready
   // Cordis collects the resolved async return as a cleanup effect.
   // Resources are already owned by ctx.effect; do not return runtime state.
 }

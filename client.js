@@ -25,7 +25,7 @@ window.__ModuleLoader__.load({
         navigationUnsupported: '当前 DSH 无法精确定位这条消息。', navigationMissing: '消息不存在或已删除，请重新扫描索引。',
         navigationLimit: '历史过长，已停止自动加载。请在会话中加载更早消息后重试。', navigationStalled: '历史加载未能前进，请检查连接后重试。',
         navigationView: '无法显示目标消息，请切换到聊天视图后重试。', navigationTimeout: '定位超时，请重试。', navigationFailed: '无法打开目标消息，请检查连接后重试。',
-        open: '打开会话', mode: '搜索方式', titleMode: '标题', fulltextMode: '全文', semanticMode: '语义',
+        open: '打开会话', feedback: '联系作者', mode: '搜索方式', titleMode: '标题', fulltextMode: '全文', semanticMode: '语义',
         centralMode: '跨设备全文', centralHint: '搜索已同步的对话，按相关度显示最多 20 条消息',
         centralError: '跨设备搜索暂不可用，请重试或切回本机全文', invalidSearch: '请检查关键词和日期范围',
         previewOnly: '仅预览', openRemote: '在新标签页打开 {device} 上的会话，已归档的会话会恢复',
@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
         navigationUnsupported: 'This DSH version cannot locate this message precisely.', navigationMissing: 'Message is missing or deleted. Rescan the index.',
         navigationLimit: 'History loading limit reached. Load earlier messages in the conversation and retry.', navigationStalled: 'History loading made no progress. Check the connection and retry.',
         navigationView: 'Cannot display this message. Switch to the Chat view and retry.', navigationTimeout: 'Message navigation timed out. Retry.', navigationFailed: 'Cannot open this message. Check the connection and retry.',
-        open: 'Open session', mode: 'Search mode', titleMode: 'Title', fulltextMode: 'Full text', semanticMode: 'Semantic',
+        open: 'Open session', feedback: 'Report an issue', mode: 'Search mode', titleMode: 'Title', fulltextMode: 'Full text', semanticMode: 'Semantic',
         centralMode: 'Across devices', centralHint: 'Search synced conversations by relevance, up to 20 messages',
         centralError: 'Cross-device search is unavailable. Retry or switch to local full text.', invalidSearch: 'Check the keywords and date range.',
         previewOnly: 'Preview only', openRemote: 'Open session on {device} in a new tab and restore it if archived',
@@ -127,7 +127,7 @@ window.__ModuleLoader__.load({
 .sfts-bar{display:flex;gap:8px;align-items:stretch}
 .sfts-input{flex:1 1 0;min-width:0;min-height:44px;padding:10px 12px;border-radius:8px;border:1px solid var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;font-size:16px;caret-color:var(--dsw-alias-state-business-primary)}
 .sfts-input::placeholder{color:var(--dsw-alias-label-secondary);opacity:1}
-.sfts-btn{min-height:36px;padding:6px 12px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+.sfts-btn{min-height:36px;padding:6px 12px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:inherit;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap;text-decoration:none;display:inline-flex;align-items:center}
 .sfts-btn.primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary-foreground,var(--dsw-alias-bg-base));min-width:64px}
 .sfts-btn.small{min-height:36px;padding:4px 8px;font-size:12px;background:transparent}
 .sfts-btn:disabled,.sfts-chip:disabled{opacity:.5;cursor:not-allowed}
@@ -456,7 +456,7 @@ window.__ModuleLoader__.load({
         const [cwd, setCwd] = useState('')
         const [roles, setRoles] = useState({ user: true, assistant: true, tool: true })
         const [sort, setSort] = useState('relevance')
-        const [subagents, setSubagents] = useState(false)
+        const [subagents, setSubagents] = useState(true)
         const [state, setState] = useState({ status: 'idle', value: null, error: null })
         const [status, setStatus] = useState(null)
         const inputRef = useRef(null)
@@ -703,7 +703,8 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite', 'aria-atomic': true }, semanticText),
               h('span', { className: 'sfts-meta-actions' },
                 h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', {}).then(loadStatus).catch(() => {}) }, t('reindex')),
-                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(loadStatus).catch(() => {}) }, t('rebuild'))))),
+                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(loadStatus).catch(() => {}) }, t('rebuild')),
+                h('a', { className: 'sfts-btn small', href: 'https://github.com/xuhuaiqu/dsh-session-fts/issues/new', target: '_blank', rel: 'noopener noreferrer' }, t('feedback'))))),
             h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite' }, state.status === 'loading' ? t('searching') : ''),
             state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, central
               ? t(state.error === 'invalid_search' ? 'invalidSearch' : 'centralError') : fmt(t('error'), { msg: state.error })) : null,

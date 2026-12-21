@@ -36,9 +36,9 @@ DSH 内置的会话搜索后端用的是 SQLite FTS5 的 `unicode61` 分词器�
 - **分层搜索。** 标题只查询会话元数据；全文使用中文逐字 FTS5 索引；语义使用 multilingual-e5-small 量化模型和 sqlite-vec。语义尚未就绪或失败时，标题与全文仍可使用。
 - **中文可用。** 入库前给每个中日韩字符两边加空格，让它成为单独的词元；查询编译成连续字符的短语，所以命中结果和字面子串一致。英文按单词匹配，结尾是字母或数字时也匹配前缀（`sqlite` 能找到 `sqlite3`）。
 - **时间范围。** 今天、近 7 / 30 / 90 天、全部、自定义起止日期，默认近 30 天。
-- **筛选和排序。** 工作区、发言方（我 / 助手 / 工具输出）、是否包含子代理会话；可按相关度（bm25）或时间排序。
+- **筛选和排序。** 工作区、发言方（我 / 助手 / 工具输出）、是否包含子代理会话（默认开启）；可按相关度（bm25）或时间排序。
 - **群任务。** 启用支持任务搜索的群聊插件后，输入任务号、分支、群名或标题，按上下键选择，回车打开。任务按更新时间和工作目录筛选，每次显示最多 20 条。“等你答复”只标在当前会话中有待答问题的执行任务上，待验收单独显示。搜索框打开期间会读取结果所在群的交互和消息。收到新消息后点“刷新结果”才更新列表，刷新前顺序和键盘焦点不变。打开前重新检查任务是否可访问，任务内容不写入会话索引。
-- **统一搜索入口。** 点击工作区原有放大镜或使用 `session.search` 快捷键打开紧凑弹窗，不另占左栏标签。筛选默认收起并展示当前条件，手机与桌面共用界面；结果按会话分组，点击片段定位原始消息。
+- **统一搜索入口。** 点击工作区原有放大镜或使用 `session.search` 快捷键打开紧凑弹窗，不另占左栏标签。筛选默认收起并展示当前条件，手机与桌面共用界面；结果按会话分组，点击标题打开会话，点击片段定位原始消息。弹窗提供 **联系作者** 入口反馈问题。
 - **智能体工具 `session_fts_search`。** 默认只搜当前工作区，不包含当前会话；`scope: "all"` 搜全部工作区。
 - **增量更新。** 启动后对比每个会话的持久化 revision，只读取有变化的会话；会话是只追加的，所以只补新事件。运行中的会话新增消息后约 1.5 秒进入索引。
 
@@ -54,7 +54,7 @@ DSH 内置的会话搜索后端用的是 SQLite FTS5 的 `unicode61` 分词器�
 
 ## 安装
 
-需要 DeepSeek Harness 0.2.2 或更新版本，并配套带 `uiWorkspace.registerSearchHandler` 的 workspace 客户端（本 fork `0.2.2-rc.1-zzl.1`）。缺少该接口时原生搜索仍可用，插件不会另建入口。运行时需支持 `node:sqlite`；语义依赖见分层搜索说明。
+需要 DeepSeek Harness 0.2.2 或更新版本（运行时自带 `node:sqlite`），并配套带 `uiWorkspace.registerSearchHandler` 的 workspace 客户端（本 fork `0.2.2-rc.1-zzl.1`）。缺少该接口时原生搜索仍可用，插件不会另建入口。已在 0.2.2-rc.5 和 0.3.0-rc.2 上验证，见[兼容性](#兼容性)；语义依赖见分层搜索说明。
 
 从 npm 安装（Desktop 用户把 `web` 换成 `desktop`）：
 
@@ -87,6 +87,12 @@ dsh plugin --profile web add github:DeeliN221/dsh-session-fts
     openAt: never
 ```
 
+## 兼容性
+
+- **0.2.x 与 0.3.x 通用。** 路由的访问控制换过一次位置：0.2.x 把判定交给插件（`connection.requestRejection`），0.3.x 删掉了这个方法，改由 Host 在路由上按 `auth` 策略统一裁决。插件在挂载时探测能力，两种契约都能工作，所以同一份代码可以装在两个大版本上。
+- **声明范围。** `package.json` 的 `engines.dsh` 是 `>=0.2.2-rc.1 <0.4.0`；0.2.x 的插件中心读 `dsh.compatibility.dshReleases`，那里同时列了 `0.2.2-rc.5` 和 `0.3.0-rc.2`。
+- **回归测试。** `npm test` 用假 Context 分别按 0.2.x 和 0.3.x 的路由契约挂载插件，检查 `/session-fts/api/*` 返回的是 JSON 而不是被 Host 吞成空体 400。
+
 ## 配置
 
 在 profile 的 `cordis.patch.yml` 中用相同 id 覆盖。覆盖会整段替换 `config`，保留的字段要一起写上。
@@ -99,7 +105,7 @@ dsh plugin --profile web add github:DeeliN221/dsh-session-fts
     defaultDays: 30
     maxResults: 20
     maxDocChars: 20000
-    includeSubagents: false
+    includeSubagents: true
 ```
 
 | 字段 | 默认值 | 含义 |
@@ -109,7 +115,7 @@ dsh plugin --profile web add github:DeeliN221/dsh-session-fts
 | `defaultDays` | `30` | 智能体工具没给日期时搜索的天数，`0` 为全部 |
 | `maxResults` | `20` | 每页会话数 |
 | `maxDocChars` | `20000` | 每条消息最多索引的字符数 |
-| `includeSubagents` | `false` | 默认是否包含子代理会话 |
+| `includeSubagents` | `true` | 默认是否在搜索页面勾选包含子代理会话 |
 | `liveDelayMs` | `1500` | 新消息合并写入索引前的等待时间 |
 | `startupDelayMs` | `3000` | 启动后多久开始首次建索引 |
 
@@ -159,7 +165,7 @@ dsh plugin --profile web add github:DeeliN221/dsh-session-fts
 
 ## 限制
 
-- 点击会话标题打开会话，点击命中片段按精确事件 seq 定位；命中在已归档会话时先静默取消归档再打开，定位成功不弹底部提示，只有加载进度和失败原因会显示。冷历史最多补载 40 页、120 秒，超时、目标已删或当前不是聊天视图时显示明确提示。
+- 点击会话标题打开会话，点击命中片段按精确事件 seq 定位；命中在已归档会话时先静默取消归档再打开，定位成功不弹底部提示，旧版本 DSH 不支持精确消息定位时会退化为打开会话。只有加载进度和失败原因会显示。冷历史最多补载 40 页、120 秒，超时、目标已删或当前不是聊天视图时显示明确提示。
 - SQLite 同步调用在专属 worker 执行，Host 不执行查询或索引写入；取消进行中的同步语句会丢弃结果，语句本身结束前仍占用 worker 队列槽。
 - 同机多个 DSH 进程可以共享本地磁盘上的同一完整语料索引；必须使用一致的 sourceId 与提取配置。语义刷新通过跨进程租约协调，模型身份冲突明确拒绝。跨设备通过服务接口同步，不能把 SQLite 放到 SMB/NFS 上共享。
 
@@ -179,7 +185,7 @@ crossDevice:
 <a id="english"></a>
 ## English
 
-A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:DeeliN221/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. Semantic search uses a complete local model when available and may download missing model files. Cross-device full text is opt-in. Selecting it sends search terms, up to 32 configured device IDs and date bounds to the configured session memory service and shows up to 20 synced messages for the same user and profile on allowed devices. The agent tool stays local. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
+A DeepSeek Harness plugin that keeps a local SQLite FTS5 index of earlier sessions. Every CJK character is indexed as its own token and queries compile to consecutive-character phrases, so Chinese text matches exactly where the literal substring occurs, which the built-in `unicode61` index cannot do. It adds a **Session search** page to the left sidebar (time range presets with a 30-day default, custom dates, workspace, author, and subagent filters, relevance or recency order) and a `session_fts_search` agent tool scoped to the current workspace by default. Only text the person typed and assistant replies are indexed; injected context and reasoning are skipped, and tool output is opt-in through `indexToolOutput`. Tested on DSH 0.2.2-rc.5 and 0.3.0-rc.2: 0.2.x lets the plugin decide route access (`connection.requestRejection`) while 0.3.x enforces it on the route via `auth`, so the plugin probes the capability and serves both contracts. Report an issue at https://github.com/xuhuaiqu/dsh-session-fts/issues/new. Install it in DSH 0.2.2 or later with `dsh plugin --profile web add dsh-session-fts` (npm), `dsh plugin --profile web add github:DeeliN221/dsh-session-fts` (source), or add a cloned directory under **Plugins → Add plugin**. Semantic search uses a complete local model when available and may download missing model files. Cross-device full text is opt-in. Selecting it sends search terms, up to 32 configured device IDs and date bounds to the configured session memory service and shows up to 20 synced messages for the same user and profile on allowed devices. The agent tool stays local. Design notes (in Chinese): [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 
