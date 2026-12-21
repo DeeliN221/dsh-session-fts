@@ -8,6 +8,19 @@ import { AsyncFtsStore } from '../host/lexical.js'
 import { Indexer } from '../host/indexer.js'
 import { SemanticSearch } from '../host/semantic.js'
 
+test('the advertised DSH release has matching host peers', async () => {
+  const { default: manifest } = await import('../package.json', { with: { type: 'json' } })
+  const release = '0.3.0-rc.4'
+  assert.equal(manifest.dsh.compatibility.dshReleases[release], 'compatible')
+  assert.ok(manifest.engines.dsh.split(' || ').includes(release))
+  for (const name of ['dsh-session', 'dsh-llm', 'dsh-session-query']) {
+    const versions = manifest.peerDependencies[`@deepseek-ai/${name}`].split(' || ')
+    assert.ok(versions.includes(release), name)
+    assert.ok(versions.includes('0.3.0-rc.2'), name)
+  }
+  assert.ok(manifest.peerDependencies['@deepseek-ai/cordis'].split(' || ').includes('4.2.1'))
+})
+
 // Run the plugin's actual registrations with real worker storage; external DSH
 // services provide only the deterministic source and route/tool registration.
 test('plugin boot, search and disposal use the async SQLite store', async t => {
