@@ -13,7 +13,7 @@ try {
   page.setDefaultTimeout(8000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.setContent('<style>:root{--dsw-alias-bg-base:white;--dsw-alias-label-primary:#222;--dsw-alias-label-secondary:#555}</style><base href="https://example.test/"><input id="editor"><main></main>')
+  await page.setContent('<style>:root{--dsw-alias-bg-base:white;--dsw-alias-label-primary:#222;--dsw-alias-label-secondary:#555;--dsw-alias-brand-primary:#3357ce;--dsw-alias-state-error-primary:#b3261e;--dsw-alias-border-l2:#ddd}</style><base href="https://example.test/"><input id="editor"><main></main>')
   for (const pkg of ['react', 'react-dom']) {
     await page.addScriptTag({ path: join(dirname(require.resolve(pkg)), `umd/${pkg}.production.min.js`) })
   }
@@ -46,7 +46,11 @@ try {
           lastMatchAt: time, hits: 1, matches }))
         return response({ value: { totalHits: 2, totalSessions: 2, sessions } })
       }
-      if (pathname.endsWith('/search') && body.mode === 'semantic') window.semanticQueries++
+      if (pathname.endsWith('/search') && body.mode === 'semantic') {
+        window.semanticQueries++
+        if (body.query === 'error') return Response.json({ ok: false, error: 'model unavailable' }, { status: 500 })
+        if (!window.semantic.ready) return Response.json({ ok: true, value: { pending: 'semantic' } }, { status: 202 })
+      }
       if (pathname.endsWith('/search')) return response({ value: { tasks: await window.searchRows(body), totalHits: 0, totalSessions: 0, sessions: [] } })
       if (pathname.endsWith('/task')) return response({ value: window.allowed && body.groupId === 'b' && body.id === 'T-42' })
       if (pathname === '/api/bot-team.action' && body.action === 'interaction.list') {
@@ -141,14 +145,53 @@ try {
   await input.fill('offline')
   await page.getByText(/跨设备搜索暂不可用/).waitFor()
   assert.equal(await page.locator('.sfts-hit').count(), 0)
+  const modeOnReopen = await page.evaluate(() => new Promise(resolve => {
+    const dialog = document.querySelector('dialog')
+    const observer = new MutationObserver(() => {
+      if (!dialog.open) { window.showSearch(); return }
+      observer.disconnect()
+      resolve(dialog.querySelector('[aria-pressed="true"]').textContent)
+    })
+    observer.observe(dialog, { attributes: true, attributeFilter: ['open'] })
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  }))
+  assert.equal(modeOnReopen, '全文')
   await page.keyboard.press('Escape')
   await page.waitForSelector('#editor:focus')
   await open('T-42')
   assert.equal(await page.evaluate(() => window.remoteQueries.length), 2)
+  await input.fill('')
+  await page.evaluate(() => { window.semantic = { phase: 'idle', ready: false } })
   await page.getByText('语义', { exact: true }).click()
+  await page.getByText(/首次语义搜索时加载模型/).waitFor()
+  assert.equal(await page.evaluate(() => window.semanticQueries), 0)
+  assert.equal(await page.getByText(/正在加载语义搜索/).count(), 0)
+  if (process.env.SCREEN_DIR) await page.locator('dialog').screenshot({ path: join(process.env.SCREEN_DIR, 'idle.png') })
+  await page.evaluate(() => { window.semantic = { phase: 'loading', ready: false } })
+  await input.fill('T-42')
   await page.waitForFunction(() => window.semanticQueries === 1)
-  await page.evaluate(() => { window.semantic = { phase: 'ready', ready: true, indexed: 2, total: 2 } })
+  await page.getByText(/正在加载语义搜索/).filter({ visible: true }).waitFor()
+  assert.equal(await page.locator('.sfts-error, .sfts-empty, .sfts-hit').count(), 0)
+  if (process.env.SCREEN_DIR) await page.locator('dialog').screenshot({ path: join(process.env.SCREEN_DIR, 'warming.png') })
+  await page.evaluate(() => { window.semantic = { phase: 'indexing', ready: true, indexed: 1, total: 2 } })
   await page.waitForFunction(() => window.semanticQueries === 2)
+  await tasks.first().waitFor()
+  await page.evaluate(() => { window.semantic = { phase: 'ready', ready: true, indexed: 2, total: 2 } })
+  await page.waitForFunction(() => window.semanticQueries === 3)
+  await input.fill('error')
+  await page.getByRole('alert').filter({ hasText: 'model unavailable' }).waitFor()
+  await page.evaluate(() => { window.semantic = { phase: 'error', ready: false, errorCode: 'semantic_load_timeout' } })
+  await input.fill('T-42')
+  await page.getByText(/加载超时.*重新搜索/).waitFor()
+  assert.equal(await page.locator('.sfts-error').count(), 1)
+  if (process.env.SCREEN_DIR) await page.locator('dialog').screenshot({ path: join(process.env.SCREEN_DIR, 'timeout.png') })
+  await page.evaluate(() => { window.semantic = { phase: 'loading', ready: false } })
+  await input.press('Enter')
+  await page.getByText(/正在加载语义搜索/).waitFor()
+  assert.equal(await page.locator('.sfts-error').count(), 0)
+  await page.evaluate(() => { window.semantic = { phase: 'ready', ready: true, indexed: 2, total: 2 } })
+  await tasks.first().waitFor()
+  assert.equal(await page.evaluate(() => window.remoteQueries.length), 2)
   assert.deepEqual(errors, [])
 } finally {
   await browser.close()

@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {apply} from '../index.js'
+import { SemanticSearch } from '../host/semantic.js'
 
 test('actual status route admits the new core and refuses auth failures without escaping as HTTP400',async t=>{
  const root=mkdtempSync(join(tmpdir(),'fts-http-auth-')),disposers=[];let route,connection;
@@ -59,8 +60,8 @@ async function deviceRoute(t, devices, connection = { admit() {} }) {
   })
   await apply(ctx, { ...identity, crossDevice: devices && { devices }, path: join(root, 'search.sqlite'),
     startupDelayMs: 600000, refreshIntervalMs: 0, semantic: { enabled: false } })
-  const post = async (body, kind = 'owner') => {
-    const req = { method: 'POST', url: '/session-fts/api/central', headers: {},
+  const post = async (body, kind = 'owner', action = 'central') => {
+    const req = { method: 'POST', url: `/session-fts/api/${action}`, headers: {},
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } }
     const res = Object.assign(new EventEmitter(), {
       writeHead(status) { this.status = status }, end(data) { this.body = JSON.parse(data) },
@@ -70,6 +71,24 @@ async function deviceRoute(t, devices, connection = { admit() {} }) {
   }
   return { retrieval, post, identity }
 }
+
+test('model loading accepts a bounded integer timeout', async () => {
+  for (const loadTimeoutMs of [0, -1, 1.5, 3_600_001, '30']) {
+    await assert.rejects(apply({}, { semantic: { loadTimeoutMs } }), /invalid integer configuration/)
+  }
+})
+
+test('only a warming semantic worker returns a pending search', async t => {
+  const { post } = await deviceRoute(t)
+  const search = () => post({ query: 'hello', mode: 'semantic' }, 'owner', 'search')
+  assert.equal((await search()).status, 500, 'disabled semantic search must not ask the page to wait')
+  t.mock.method(SemanticSearch.prototype, 'search', () => {
+    throw Object.assign(new Error('loading'), { code: 'semantic_not_ready' })
+  })
+  assert.deepEqual(await search(), { status: 202, ok: true, value: { pending: 'semantic' } })
+  SemanticSearch.prototype.search.mock.mockImplementation(() => { throw new Error('model unavailable') })
+  assert.deepEqual(await search(), { status: 500, ok: false, error: 'model unavailable' })
+})
 
 test('device search needs explicit devices and valid HTTPS destinations', async t => {
   for (const devices of [undefined, {}]) {

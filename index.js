@@ -13,7 +13,7 @@ import { homedir, hostname } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { AsyncFtsStore } from './host/lexical.js'
 import { Indexer } from './host/indexer.js'
-import { SemanticSearch } from './host/semantic.js'
+import { DEFAULT_LOAD_TIMEOUT_MS, SemanticSearch } from './host/semantic.js'
 import { compileQuery, makeSnippet } from './host/text.js'
 import { SessionRetrieval, evidenceId } from './host/retrieval.js'
 
@@ -53,6 +53,7 @@ function resolveConfig(config = {}) {
       enabled: semantic.enabled !== false,
       model: semantic.model ?? 'Xenova/multilingual-e5-small',
       cacheDir: semantic.cacheDir ?? join(home, 'models'),
+      loadTimeoutMs: int(semantic.loadTimeoutMs, DEFAULT_LOAD_TIMEOUT_MS, 1, 3_600_000),
       batchSize: int(semantic.batchSize, 8, 1, 64),
       chunkChars: int(semantic.chunkChars, 800, 100, 4000),
       queryCacheSize: int(semantic.queryCacheSize, 64, 0, 1000),
@@ -301,6 +302,7 @@ export async function apply(ctx, rawConfig) {
     if (closed || !config.semantic.enabled || !semantic.requested || !semantic.dirtySinceRefresh || semanticTimer !== undefined) return
     semanticTimer = setTimeout(() => {
       semanticTimer = undefined
+      if (semantic.status.phase === 'error') return
       semantic.refresh().catch(error => ctx.logger?.warn?.(`session-fts: semantic indexing failed: ${String(error)}`))
     }, config.liveDelayMs)
     semanticTimer.unref()
@@ -447,7 +449,9 @@ export async function apply(ctx, rawConfig) {
           }
         } catch (error) {
           const status = error instanceof SearchInputError || error instanceof SyntaxError ? 400 : 500
-          if (action === 'central') {
+          if (action === 'search' && error?.code === 'semantic_not_ready') {
+            if (!peer?.signal?.aborted && !res.destroyed) writeJson(res, 202, { ok: true, value: { pending: 'semantic' } })
+          } else if (action === 'central') {
             if (!peer?.signal?.aborted && !res.destroyed) writeJson(res, status === 400 ? 400 : 503,
               { ok: false, error: status === 400 ? 'invalid_search' : 'central_unavailable' })
           } else writeJson(res, status, { ok: false, error: String(error?.message ?? error) })

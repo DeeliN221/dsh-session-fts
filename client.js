@@ -31,6 +31,10 @@ window.__ModuleLoader__.load({
         previewOnly: '仅预览', openRemote: '在新标签页打开 {device} 上的会话，已归档的会话会恢复',
         searching: '正在搜索…', semanticDisabled: '语义搜索未启用；请先配置嵌入模型。',
         semanticWaiting: '等待其他进程完成索引，已提交内容仍可查询',
+        indexLoading: '正在获取索引状态…', indexRetry: '暂时无法获取索引状态，正在重试…',
+        semanticIdle: '首次语义搜索时加载模型。', semanticStopped: '语义搜索已中断，请重新搜索。',
+        semanticRetry: '暂时无法获取语义索引进度，正在重试…',
+        semanticTimeout: '语义模型加载超时。请重新搜索，或切换到全文。',
         semanticLoading: '正在加载语义搜索…', semanticIndexing: '正在建立语义索引 {indexed}/{total}',
         semanticReady: '语义搜索就绪 · {indexed}/{total}', semanticError: '语义搜索出错：{msg}',
       },
@@ -57,6 +61,10 @@ window.__ModuleLoader__.load({
         previewOnly: 'Preview only', openRemote: 'Open session on {device} in a new tab and restore it if archived',
         searching: 'Searching…', semanticDisabled: 'Semantic search is disabled; configure an embedding model to enable it.',
         semanticWaiting: 'Waiting for another process to finish indexing. Committed content is still searchable.',
+        indexLoading: 'Checking index status…', indexRetry: 'Unable to check index status. Retrying…',
+        semanticIdle: 'The model loads on your first semantic search.', semanticStopped: 'Semantic search stopped. Search again.',
+        semanticRetry: 'Unable to check semantic indexing progress. Retrying…',
+        semanticTimeout: 'The semantic model took too long to load. Search again or switch to full text.',
         semanticLoading: 'Loading semantic search…', semanticIndexing: 'Indexing semantic search {indexed}/{total}',
         semanticReady: 'Semantic search ready · {indexed}/{total}', semanticError: 'Semantic search error: {msg}',
       },
@@ -459,6 +467,7 @@ window.__ModuleLoader__.load({
         const [subagents, setSubagents] = useState(true)
         const [state, setState] = useState({ status: 'idle', value: null, error: null })
         const [status, setStatus] = useState(null)
+        const [statusFailed, setStatusFailed] = useState(false)
         const inputRef = useRef(null)
         const taskRef = useRef(null)
         const returnTo = useRef(null)
@@ -468,14 +477,21 @@ window.__ModuleLoader__.load({
         const mountedRef = useRef(false)
         const searchKey = JSON.stringify([query.trim(), mode, range, customFrom, customTo, cwd, roles, sort, subagents])
 
-        const loadStatus = useCallback(() => {
-          if (!mountedRef.current) return
+        const loadStatus = useCallback((force = false) => {
+          if (!mountedRef.current || (statusAbortRef.current && !force)) return
           statusAbortRef.current?.abort()
           const controller = new AbortController()
           statusAbortRef.current = controller
-          api('status', undefined, controller.signal).then(value => {
-            if (!controller.signal.aborted) setStatus(value)
-          }).catch(() => {})
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
+          api('status', undefined, signal).then(value => {
+            if (controller.signal.aborted) return
+            setStatusFailed(false)
+            setStatus(value)
+          }).catch(() => {
+            if (!controller.signal.aborted) setStatusFailed(true)
+          }).finally(() => {
+            if (statusAbortRef.current === controller) statusAbortRef.current = null
+          })
         }, [])
         useEffect(() => {
           setReady(true)
@@ -496,14 +512,15 @@ window.__ModuleLoader__.load({
             returnTo.current = null
           }
         }, [request])
-        useEffect(() => {
-          if (request.open || !central) return
+        // Clear the remote scope before the closed dialog can be opened again.
+        if (!request.open && central) {
           setMode('fulltext')
           setState({ status: 'idle', value: null, error: null })
-        }, [request.open, central])
+        }
         useEffect(() => {
           if (!request.open) return
           mountedRef.current = true
+          setStatusFailed(false)
           loadStatus()
           inputRef.current?.focus()
           const timer = setInterval(loadStatus, 4000)
@@ -512,9 +529,14 @@ window.__ModuleLoader__.load({
             taskRef.current?.abort()
             clearInterval(timer)
             statusAbortRef.current?.abort()
+            statusAbortRef.current = null
           }
         }, [loadStatus, request.open])
 
+        const cancelSearchTimer = useCallback(() => {
+          clearTimeout(debounceRef.current?.timer)
+          debounceRef.current = null
+        }, [])
         // Cancel in the event handler, before React renders or the debounce elapses.
         const change = (setter, next) => {
           const current = new Map([[setQuery, query], [setMode, mode], [setRange, range],
@@ -524,7 +546,7 @@ window.__ModuleLoader__.load({
           cancelNavigation()
           taskRef.current?.abort()
           abortRef.current?.abort()
-          clearTimeout(debounceRef.current)
+          cancelSearchTimer()
           setter(next)
           setState(prev => setter === setQuery && !String(next).trim()
             ? { status: 'idle', value: null, error: null }
@@ -532,7 +554,7 @@ window.__ModuleLoader__.load({
         }
         const run = useCallback((offset) => {
           taskRef.current?.abort()
-          clearTimeout(debounceRef.current)
+          cancelSearchTimer()
           abortRef.current?.abort()
           const q = query.trim()
           if (q === '') { setState({ status: 'idle', value: null, error: null }); return }
@@ -547,6 +569,14 @@ window.__ModuleLoader__.load({
           setState(prev => ({ ...prev, status: 'loading', error: null }))
           api(central ? 'central' : 'search', body, controller.signal).then((value) => {
             if (controller.signal.aborted) return
+            if (mode === 'semantic' && value.pending === 'semantic') {
+              // The worker may have restarted since the last status poll.
+              setStatus(prev => prev && { ...prev, semantic: { phase: 'loading', ready: false } })
+              setStatusFailed(false)
+              loadStatus(true)
+              setState({ status: 'warming', value: null, error: null })
+              return
+            }
             if (!offset) taskRef.current?.abort()
             setState(prev => ({
               status: 'done', error: null, key: searchKey,
@@ -557,18 +587,33 @@ window.__ModuleLoader__.load({
             if (controller.signal.aborted) return
             setState(prev => ({ ...prev, value: central ? null : prev.value, status: 'error', error: String(error?.message ?? error) }))
           })
-        }, [query, mode, range, customFrom, customTo, cwd, roles, sort, subagents, searchKey])
+        }, [query, mode, range, customFrom, customTo, cwd, roles, sort, subagents, searchKey, loadStatus, cancelSearchTimer])
+        const scheduleSearch = useCallback(automatic => {
+          if (debounceRef.current) return
+          debounceRef.current = { automatic, timer: setTimeout(() => run(0), 300) }
+        }, [run])
 
-        // Cleanup also covers changes triggered outside input events and unmounting.
+        const semantic = status?.semantic
+        const stage = mode === 'semantic' && semantic?.ready
+          ? semantic.phase === 'ready' ? 2 : (semantic.phase === 'waiting' || semantic.indexed > 0) ? 1 : 0
+          : 0
+        const previousStage = useRef(0)
         useEffect(() => {
           if (!request.open) return
           if (!query.trim()) run(0)
-          else debounceRef.current = setTimeout(() => run(0), 300)
+          else scheduleSearch(false)
           return () => {
-            clearTimeout(debounceRef.current)
+            cancelSearchTimer()
             abortRef.current?.abort()
           }
-        }, [run, request.open, mode === 'semantic' && status?.semantic?.ready && (status.semantic.phase === 'ready' ? 'ready' : status.semantic.indexed > 0)])
+        }, [run, request.open, scheduleSearch, cancelSearchTimer])
+        // Changes in readiness can cancel a retry, but never a user's pending search.
+        useEffect(() => {
+          const advanced = stage > previousStage.current
+          previousStage.current = stage
+          if (!stage && debounceRef.current?.automatic) cancelSearchTimer()
+          if (advanced && request.open && query.trim()) scheduleSearch(true)
+        }, [stage, query, request.open, scheduleSearch, cancelSearchTimer])
         useEffect(() => {
           if (mode === 'semantic' && status?.semantic?.phase === 'disabled') change(setMode, 'fulltext')
         }, [mode, status?.semantic?.phase])
@@ -576,8 +621,14 @@ window.__ModuleLoader__.load({
         const terms = query.trim().split(/\s+/).filter(Boolean)
         const value = state.value
         const indexing = status?.indexing?.phase === 'indexing'
-        const semantic = status?.semantic
-        const semanticText = semantic?.phase === 'disabled' ? t('semanticDisabled')
+        const retrying = statusFailed && state.status === 'warming' && semantic?.phase !== 'error'
+        const stopped = state.status === 'warming' && semantic?.phase === 'idle'
+        const semanticText = stopped ? t('semanticStopped')
+          : retrying ? t('semanticRetry')
+          : !semantic ? ''
+          : semantic.phase === 'idle' ? t('semanticIdle')
+          : semantic?.errorCode === 'semantic_load_timeout' ? t('semanticTimeout')
+          : semantic?.phase === 'disabled' ? t('semanticDisabled')
           : semantic?.phase === 'waiting' ? t('semanticWaiting')
           : semantic?.phase === 'error' ? fmt(t('semanticError'), { msg: semantic.error || t('semanticMode') })
           : semantic?.phase === 'ready' || semantic?.phase === 'indexing'
@@ -663,7 +714,8 @@ window.__ModuleLoader__.load({
                   onClick: () => change(setMode, id) }, t(`${id}Mode`))))),
             central ? h('div', { className: 'sfts-feedback' }, t('centralHint'))
               : mode === 'semantic' || semantic?.phase === 'error'
-              ? h('div', { className: semantic?.phase === 'error' ? 'sfts-error' : 'sfts-feedback', role: 'status', 'aria-live': 'polite' }, semanticText) : null,
+              ? h('div', { className: stopped || retrying || semantic?.phase === 'error' ? 'sfts-error' : 'sfts-feedback',
+                  role: stopped || retrying ? 'alert' : 'status', 'aria-live': 'polite' }, semanticText) : null,
             h('details', { className: 'sfts-filter-details' },
               h('summary', null, t('filters'), h('span', { className: 'sfts-filter-summary' }, summary)),
             h('div', { className: 'sfts-filters' },
@@ -699,16 +751,16 @@ window.__ModuleLoader__.load({
                 h('summary', null,
                 status ? (indexing
                   ? fmt(t('indexing'), { done: status.indexing.done, total: status.indexing.total })
-                  : fmt(t('indexed'), { sessions: status.sessions, docs: status.documents })) : t('semanticLoading')),
-                h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite', 'aria-atomic': true }, semanticText),
+                  : fmt(t('indexed'), { sessions: status.sessions, docs: status.documents })) : t(statusFailed ? 'indexRetry' : 'indexLoading')),
+                mode !== 'semantic' && semantic?.phase !== 'error' && h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite', 'aria-atomic': true }, semanticText),
               h('span', { className: 'sfts-meta-actions' },
-                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', {}).then(loadStatus).catch(() => {}) }, t('reindex')),
-                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(loadStatus).catch(() => {}) }, t('rebuild')),
+                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', {}).then(() => loadStatus(true)).catch(() => {}) }, t('reindex')),
+                h('button', { type: 'button', className: 'sfts-btn small', onClick: () => api('reindex', { full: true }).then(() => loadStatus(true)).catch(() => {}) }, t('rebuild')),
                 h('a', { className: 'sfts-btn small', href: 'https://github.com/xuhuaiqu/dsh-session-fts/issues/new', target: '_blank', rel: 'noopener noreferrer' }, t('feedback'))))),
             h('div', { className: 'sfts-feedback', role: 'status', 'aria-live': 'polite' }, state.status === 'loading' ? t('searching') : ''),
             state.status === 'error' ? h('div', { className: 'sfts-error', role: 'alert' }, central
               ? t(state.error === 'invalid_search' ? 'invalidSearch' : 'centralError') : fmt(t('error'), { msg: state.error })) : null,
-            !central && !value && state.status !== 'loading' && state.status !== 'error' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
+            !central && !value && state.status === 'idle' ? h('div', { className: 'sfts-empty' }, t('hint')) : null,
             tasks.length ? h('section', { 'aria-label': t('tasks'), className: 'sfts-list' },
               h('div', { className: 'sfts-tasks' }, t('tasks'),
                 h('span', { role: 'status' },

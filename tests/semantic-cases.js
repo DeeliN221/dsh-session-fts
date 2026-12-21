@@ -34,7 +34,7 @@ test('native cosine KNN, grouping, prefilters, live deletes and metadata', async
   f.add(2,'apple','/a')
   f.add(3,'banana','/a')
   f.add(4,'apple','/a','assistant','subagent',30)
-  await assert.rejects(f.query(), /not ready/)
+  await assert.rejects(f.query(), { code: 'semantic_not_ready', message: /not ready/ })
   await f.semantic.refresh()
   assert.equal(f.semantic.status.phase,'ready')
   assert.equal(f.semantic.status.indexed,4)
@@ -58,6 +58,28 @@ test('native cosine KNN, grouping, prefilters, live deletes and metadata', async
   const derived = new DatabaseSync(`${f.config.path}.semantic.sqlite`)
   assert.equal(derived.prepare('SELECT count(*) AS n FROM semantic_documents WHERE event_id=1').get().n,0)
   derived.close()
+})
+
+test('an empty index returns no hits and the first pending document waits for publication', { timeout: 10_000 }, async t => {
+  const f = fixture(t)
+  await f.semantic.refresh()
+  assert.equal((await f.query()).totalHits, 0)
+  f.add(1, 'apple')
+  const firstBatch = new Promise(resolve => {
+    const observe = message => {
+      if (message.status?.phase !== 'indexing') return
+      f.semantic.worker.off('message', observe)
+      resolve(message.status)
+    }
+    f.semantic.worker.on('message', observe)
+  })
+  const refresh = f.semantic.refresh()
+  const status = await firstBatch
+  assert.equal(status.indexed, 0)
+  assert.equal(status.ready, false)
+  await assert.rejects(f.query(), { code: 'semantic_not_ready' })
+  await refresh
+  assert.equal((await f.query()).totalHits, 1)
 })
 
 test('persistent hash/model cache, query LRU, chunk batching and restart recovery', async t => {
@@ -93,6 +115,11 @@ test('model errors propagate, crash rejects pending work, teardown aborts warmup
   const f = fixture(t,{ model:'fail' })
   await assert.rejects(f.semantic.refresh(),/Model unavailable/)
   assert.equal(f.semantic.status.phase,'error')
+  const retry = f.query()
+  const retryFailed = assert.rejects(f.semantic.refreshing, /Model unavailable/)
+  await assert.rejects(retry, { code: 'semantic_not_ready' })
+  await retryFailed
+  assert.match(f.semantic.status.error, /Model unavailable/)
   const slow = new SemanticSearch({ ...f.config, semantic:{ ...f.config.semantic,model:'hang' } })
   const pending = slow.refresh()
   const rejected = assert.rejects(pending,/closed/)
@@ -104,6 +131,42 @@ test('model errors propagate, crash rejects pending work, teardown aborts warmup
   await crash.worker.terminate()
   await crashed
   assert.equal(crash.status.phase,'error')
+})
+
+test('a stalled model times out before acquiring a lease and a fresh worker can retry', { timeout: 10_000 }, async t => {
+  const f = fixture(t, { model: 'hang', loadTimeoutMs: 1200 })
+  f.add(1, 'apple')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    assert.equal(f.semantic.status.phase, 'idle')
+    const request = f.query()
+    assert.equal(f.semantic.status.phase, 'loading')
+    const worker = f.semantic.worker
+    const loading = new Promise(resolve => worker.once('message', resolve))
+    const exit = new Promise(resolve => worker.once('exit', resolve))
+    await assert.rejects(request, { code: 'semantic_not_ready' })
+    assert.equal((await loading).status.phase, 'loading')
+    const failed = assert.rejects(f.semantic.refreshing, /model loading timed out/)
+    t.mock.timers.tick(1199)
+    assert.equal(f.semantic.status.phase, 'loading')
+    t.mock.timers.tick(1)
+    assert.equal(f.semantic.status.phase, 'error')
+    await failed
+    assert.equal(f.semantic.status.errorCode, 'semantic_load_timeout')
+    assert.equal(f.semantic.refreshing, null)
+    assert.equal(f.semantic.worker, null)
+    assert.equal(existsSync(`${f.config.path}.semantic.sqlite.lock`), false)
+    f.config.semantic.model = 'test'
+    await assert.rejects(f.query(), { code: 'semantic_not_ready' })
+    assert.equal(f.semantic.status.phase, 'loading')
+    assert.equal(f.semantic.status.error, null)
+    await Promise.all([exit, f.semantic.refreshing])
+    t.mock.timers.tick(1200)
+    assert.equal(f.semantic.status.phase, 'ready')
+    assert.equal((await f.query()).totalHits, 1)
+  } finally {
+    t.mock.timers.reset()
+  }
 })
 
 test('foreign databases are rejected without schema changes', async t => {
@@ -164,6 +227,45 @@ async function until(condition, message) {
     await new Promise(resolve => setTimeout(resolve,20))
   }
 }
+
+test('first refresh waits for a reader during cache initialization', { timeout: 10_000 }, async t => {
+  const f = fixture(t)
+  f.add(1, 'apple')
+  const path = `${f.config.path}.semantic.sqlite`
+  const reader = new DatabaseSync(path)
+  const probe = new DatabaseSync(path, { readOnly: true })
+  try {
+    reader.exec('BEGIN; SELECT * FROM sqlite_master')
+    const refresh = f.semantic.refresh().catch(error => error)
+    // A pending exclusive writer blocks new readers even while the first reader holds its lock.
+    await until(() => {
+      if (f.semantic.status.phase === 'error') return true
+      try { probe.exec('SELECT * FROM sqlite_master') }
+      catch (error) { if (error.errcode === 5) return true; throw error }
+      return false
+    }, 'writer to request exclusive access')
+    reader.exec('COMMIT')
+    const error = await refresh
+    if (error) throw error
+    assert.equal((await f.query()).totalHits, 1)
+  } finally { probe.close(); reader.close() }
+})
+
+test('a cache initialization lock timeout allows retry in the same worker', { timeout: 10_000 }, async t => {
+  const f = fixture(t)
+  f.add(1, 'apple')
+  const path = `${f.config.path}.semantic.sqlite`
+  const reader = new DatabaseSync(path)
+  try {
+    reader.exec('BEGIN; SELECT * FROM sqlite_master')
+    await assert.rejects(f.semantic.refresh(), /database is locked/)
+    assert.equal(existsSync(`${path}.lock`), false)
+  } finally { reader.close() }
+  const worker = f.semantic.worker
+  await f.semantic.refresh()
+  assert.equal(f.semantic.worker, worker)
+  assert.equal((await f.query()).totalHits, 1)
+})
 
 test('separate processes serialize refresh, query while waiting, recover killed owner and preserve identity', { timeout: 30_000 }, async t => {
   const f = fixture(t, { maxCandidates: 200 })

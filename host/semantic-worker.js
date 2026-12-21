@@ -13,6 +13,8 @@ const options = config.semantic
 let db, extractor, dimension, cacheReadOnly = false
 let releaseLease, leaseError, leaseToken, stopping = false, retryTimer
 const vectorPath = `${config.path}.semantic.sqlite`
+// Readers can arrive before the first writer has switched the cache to WAL.
+const cacheOptions = { allowExtension: true, timeout: 3000 }
 const identity = JSON.stringify({ version: 1, model: options.model, dtype: 'q8', pooling: 'mean',
   normalize: true, chunkChars: options.chunkChars, prefix: 'e5' })
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -41,7 +43,10 @@ async function acquireLease() {
     } catch (error) {
       if (error.code !== 'ELOCKED') throw error
       if (!db) openReader()
-      status({ phase: 'waiting', ready: Boolean(db), error: null, lastError: null })
+      // A shared cache can open before the writer publishes its first document.
+      const ready = Boolean(db && (db.prepare('SELECT 1 FROM semantic_documents LIMIT 1').get()
+        || !db.prepare('SELECT 1 FROM source.events LIMIT 1').get()))
+      status({ phase: 'waiting', ready, error: null, lastError: null })
       await serveQueries()
       if (Date.now() >= deadline) return false
       await delay(200)
@@ -49,10 +54,10 @@ async function acquireLease() {
   }
   return false
 }
-function assertIdentity() {
-  const stored = db.prepare("SELECT value FROM semantic_meta WHERE key='identity'").get()?.value
+function assertIdentity(connection = db) {
+  const stored = connection.prepare("SELECT value FROM semantic_meta WHERE key='identity'").get()?.value
   if (stored !== identity) throw new Error('Semantic cache model or chunk settings differ; use a separate index path')
-  dimension = Number(db.prepare("SELECT value FROM semantic_meta WHERE key='dimension'").get()?.value) || null
+  dimension = Number(connection.prepare("SELECT value FROM semantic_meta WHERE key='dimension'").get()?.value) || null
 }
 let state = { phase: 'loading', ready: false, done: 0, indexed: 0, total: 0,
   error: null, lastError: null, model: options.model }
@@ -70,6 +75,7 @@ function errorMessage(error) {
 }
 function reply(id, result, error) { if (id !== undefined) parentPort.postMessage({ id, result, error: error ? errorMessage(error) : undefined }) }
 
+let resumeAfterLoad
 async function initialize() {
   if (extractor) return
   status({ phase: 'loading', ready: false, error: null, lastError: null })
@@ -89,28 +95,31 @@ async function initialize() {
     dtype: 'q8', device: 'cpu', cache_dir: options.cacheDir, local_files_only: Boolean(local),
     session_options: { intraOpNumThreads: 1, interOpNumThreads: 1, executionMode: 'sequential' },
   })
+  // Wait for the host to disarm the load timeout before taking the writer lease.
+  await new Promise(resolve => {
+    resumeAfterLoad = resolve
+    parentPort.postMessage({ modelLoaded: true })
+  })
 }
 
 function openReader() {
   let reader
   try {
-    reader = new DatabaseSync(vectorPath, { readOnly: true, allowExtension: true })
+    reader = new DatabaseSync(vectorPath, { ...cacheOptions, readOnly: true })
     if (reader.prepare('PRAGMA application_id').get().application_id !== 0x44535356) { reader.close(); return }
     const stored = reader.prepare("SELECT value FROM semantic_meta WHERE key='identity'").get()?.value
     if (stored === undefined) { reader.close(); return }
     if (stored !== identity) throw new Error('Semantic cache model or chunk settings differ; use a separate index path')
     sqliteVec.load(reader)
     reader.enableLoadExtension(false)
-    reader.exec('PRAGMA busy_timeout=3000')
     const sourceUri = pathToFileURL(resolve(config.path))
     sourceUri.searchParams.set('mode', 'ro')
     reader.prepare('ATTACH DATABASE ? AS source').run(sourceUri.href)
+    assertIdentity(reader)
     db = reader
     cacheReadOnly = true
-    assertIdentity()
   } catch (error) {
-    if (reader) { try { reader.close() } catch {} }
-    db = null
+    reader?.close()
     if (error.message.includes('model or chunk settings differ')) throw error
     // The owner may still be creating the cache/schema. Retry on the next tick.
   }
@@ -121,19 +130,27 @@ function openCache() {
   if (cacheReadOnly) { db.close(); db = null; cacheReadOnly = false }
   if (db) { assertIdentity(); return }
   closeSync(openSync(vectorPath, 'a', 0o600))
-  db = new DatabaseSync(vectorPath, { allowExtension: true })
+  const writer = new DatabaseSync(vectorPath, cacheOptions)
+  try {
+    initializeCache(writer)
+    db = writer
+  } catch (error) {
+    writer.close()
+    throw error
+  }
+}
+
+function initializeCache(db) {
   const applicationId = db.prepare('PRAGMA application_id').get().application_id
   const hasTables = db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get()
   if (applicationId !== 0x44535356 && (applicationId !== 0 || hasTables)) {
-    db.close()
-    db = null
     throw new Error('Semantic cache path contains an unrelated database; choose another index path')
   }
   chmodSync(vectorPath, 0o600)
   db.exec('PRAGMA application_id=1146311510')
   sqliteVec.load(db)
   db.enableLoadExtension(false)
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=3000;')
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;')
   const sourceUri = pathToFileURL(resolve(config.path))
   sourceUri.searchParams.set('mode', 'ro')
   db.prepare('ATTACH DATABASE ? AS source').run(sourceUri.href)
@@ -145,7 +162,7 @@ function openCache() {
     CREATE INDEX IF NOT EXISTS semantic_chunks_event ON semantic_chunks(event_id);`)
   const stored = db.prepare("SELECT value FROM semantic_meta WHERE key='identity'").get()?.value
   if (stored === undefined) db.prepare("INSERT INTO semantic_meta VALUES('identity',?)").run(identity)
-  assertIdentity()
+  assertIdentity(db)
 }
 
 function cleanOrphans() {
@@ -220,8 +237,7 @@ async function refresh() {
 }
 
 async function reconcile() {
-  status({ phase: 'indexing', ready: true, done: 0, total: db.prepare('SELECT count(*) AS n FROM source.events').get().n,
-    error: null, lastError: null })
+  const total = db.prepare('SELECT count(*) AS n FROM source.events').get().n
   const hasMeta = db.prepare("SELECT 1 FROM source.sqlite_master WHERE name='meta'").get()
   const generation = hasMeta ? db.prepare("SELECT value FROM source.meta WHERE key='generation'").get()?.value : undefined
   const previousGeneration = db.prepare("SELECT value FROM semantic_meta WHERE key='sourceGeneration'").get()?.value
@@ -234,7 +250,7 @@ async function reconcile() {
   transaction(() => { for (const row of obsolete) removeDocument(row.event_id) })
   let after = full ? 0 : Number(db.prepare("SELECT value FROM semantic_meta WHERE key='sourceCursor'").get()?.value ?? 0)
   let indexed = db.prepare('SELECT count(*) AS n FROM semantic_documents').get().n
-  status({ indexed })
+  status({ phase: 'indexing', ready: indexed > 0, indexed, total, done: 0, error: null, lastError: null })
   while (true) {
     const events = db.prepare(`SELECT e.* FROM source.events e WHERE e.id>? AND NOT EXISTS (SELECT 1 FROM semantic_documents d WHERE d.event_id=e.id) ORDER BY e.id LIMIT ?`)
       .all(after, options.batchSize)
@@ -274,7 +290,7 @@ async function reconcile() {
       }
       state.done++
       indexed++
-      status({ indexed })
+      status({ indexed, ready: true })
       await yieldTurn()
       await serveQueries()
     }
@@ -359,8 +375,14 @@ parentPort.on('message', job => {
     return
   }
   if (stopping) return
+  if (job.type === 'beginIndexing') {
+    resumeAfterLoad?.()
+    resumeAfterLoad = null
+    return
+  }
   if (job.type === 'search') {
-    if (!state.ready) { reply(job.id, undefined, new Error('Semantic search is not ready')); return }
+    if (state.phase === 'error') { reply(job.id, undefined, new Error(state.error)); return }
+    if (!state.ready) { parentPort.postMessage({ id: job.id, pendingPhase: state.phase }); return }
     if (queries.length >= 8) { reply(job.id, undefined, new Error('Semantic search queue is full')); return }
     queries.push(job)
   } else jobs.push(job)
@@ -376,7 +398,6 @@ async function drain() {
       if (!job) continue
       try { await refresh(); reply(job.id) }
       catch (error) {
-        if (db && !extractor) { try { db.close() } catch {} db = null }
         status({ phase: 'error', ready: false, error: errorMessage(error), lastError: errorMessage(error) })
         reply(job.id, undefined, error)
       }
